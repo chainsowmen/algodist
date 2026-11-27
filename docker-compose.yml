@@ -1,0 +1,105 @@
+# Simulation de stockage distribué Reed-Solomon (k = 6, m = 4).
+# 1 central + 10 nœuds, tous sur le même réseau Docker "reseau_stockage".
+# Chaque nœud a son propre volume nommé, monté sur /data.
+
+# Bloc commun à tous les nœuds (réutilisé avec <<: *noeud).
+x-noeud: &noeud
+  build: ./noeud
+  networks: [reseau_stockage]
+  # Redémarre après un redémarrage du démon Docker, mais PAS après un
+  # "docker stop" manuel : les pannes simulées restent donc des pannes.
+  restart: unless-stopped
+
+services:
+  central:
+    build:
+      context: .                     # racine du projet : contient le module Reed-Solomon
+      dockerfile: central/Dockerfile
+    container_name: central
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      - meta_central:/meta
+      # Accès à Docker depuis le central : permet à l'interface web de faire
+      # "docker stop/start" sur les nœuds. (Donne beaucoup de droits au
+      # conteneur : à réserver à une simulation sur sa propre machine.)
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [reseau_stockage]
+    depends_on: [noeud1, noeud2, noeud3, noeud4, noeud5, noeud6, noeud7, noeud8, noeud9, noeud10]
+
+  noeud1:
+    <<: *noeud
+    container_name: noeud1
+    environment: { NOM_NOEUD: noeud1 }
+    volumes: [ "donnees_noeud1:/data" ]
+
+  noeud2:
+    <<: *noeud
+    container_name: noeud2
+    environment: { NOM_NOEUD: noeud2 }
+    volumes: [ "donnees_noeud2:/data" ]
+
+  noeud3:
+    <<: *noeud
+    container_name: noeud3
+    environment: { NOM_NOEUD: noeud3 }
+    volumes: [ "donnees_noeud3:/data" ]
+
+  noeud4:
+    <<: *noeud
+    container_name: noeud4
+    environment: { NOM_NOEUD: noeud4 }
+    volumes: [ "donnees_noeud4:/data" ]
+
+  noeud5:
+    <<: *noeud
+    container_name: noeud5
+    environment: { NOM_NOEUD: noeud5 }
+    volumes: [ "donnees_noeud5:/data" ]
+
+  noeud6:
+    <<: *noeud
+    container_name: noeud6
+    environment: { NOM_NOEUD: noeud6 }
+    volumes: [ "donnees_noeud6:/data" ]
+
+  noeud7:
+    <<: *noeud
+    container_name: noeud7
+    environment: { NOM_NOEUD: noeud7 }
+    volumes: [ "donnees_noeud7:/data" ]
+
+  noeud8:
+    <<: *noeud
+    container_name: noeud8
+    environment: { NOM_NOEUD: noeud8 }
+    volumes: [ "donnees_noeud8:/data" ]
+
+  noeud9:
+    <<: *noeud
+    container_name: noeud9
+    environment: { NOM_NOEUD: noeud9 }
+    volumes: [ "donnees_noeud9:/data" ]
+
+  noeud10:
+    <<: *noeud
+    container_name: noeud10
+    environment: { NOM_NOEUD: noeud10 }
+    volumes: [ "donnees_noeud10:/data" ]
+
+volumes:
+  meta_central:
+  donnees_noeud1:
+  donnees_noeud2:
+  donnees_noeud3:
+  donnees_noeud4:
+  donnees_noeud5:
+  donnees_noeud6:
+  donnees_noeud7:
+  donnees_noeud8:
+  donnees_noeud9:
+  donnees_noeud10:
+
+networks:
+  reseau_stockage:

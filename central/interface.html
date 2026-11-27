@@ -1,0 +1,609 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stockage Reed-Solomon</title>
+<style>
+  /* ---------- Couleurs (thème clair puis sombre) ---------- */
+  :root {
+    --fond: #f6f6f4;
+    --carte: #ffffff;
+    --bordure: #e2e2de;
+    --texte: #191919;
+    --texte-2: #666666;
+    --accent: #257de0;
+    --accent-texte: #ffffff;
+    --ok: #0aac23;
+    --attention: #f2a600;
+    --panne: #dc3c3d;
+    --fond-ok: #e8f7ea;
+    --fond-panne: #fdecec;
+    --fond-code: #f1f1ee;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --fond: #121212;
+      --carte: #1e1e1e;
+      --bordure: #333333;
+      --texte: #efefef;
+      --texte-2: #9c9c9c;
+      --accent: #338ced;
+      --fond-ok: #15301a;
+      --fond-panne: #3a1c1c;
+      --fond-code: #262626;
+    }
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--fond); color: var(--texte);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  header { padding: 20px 24px 8px; }
+  h1 { margin: 0; font-size: 22px; }
+  h2 { margin: 0 0 12px; font-size: 16px; }
+  .sous-titre { color: var(--texte-2); margin-top: 4px; }
+
+  /* Deux colonnes : actions à gauche, journal à droite */
+  main {
+    display: grid; gap: 16px; padding: 12px 24px 24px;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    align-items: start;
+  }
+  .colonne { display: grid; gap: 16px; min-width: 0; }
+  @media (max-width: 1000px) { main { grid-template-columns: 1fr; padding: 12px 16px; } }
+
+  section {
+    background: var(--carte); border: 1px solid var(--bordure);
+    border-radius: 10px; padding: 16px; min-width: 0;
+  }
+  button {
+    font: inherit; cursor: pointer; border-radius: 6px; padding: 5px 10px;
+    border: 1px solid var(--bordure); background: var(--carte); color: var(--texte);
+  }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.principal { background: var(--accent); color: var(--accent-texte); border-color: var(--accent); }
+  .ligne { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .discret { color: var(--texte-2); font-size: 13px; }
+  .message { margin-top: 10px; padding: 8px 10px; border-radius: 6px; }
+  .message.ok { background: var(--fond-ok); }
+  .message.erreur { background: var(--fond-panne); }
+  .message:empty { display: none; }
+
+  /* ---------- Cartes des nœuds ---------- */
+  .grille-noeuds {
+    display: grid; gap: 8px; margin-top: 12px;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  }
+  .noeud { border: 1px solid var(--bordure); border-radius: 8px; padding: 10px; }
+  .noeud.en-panne { background: var(--fond-panne); }
+  .noeud-titre { display: flex; justify-content: space-between; font-weight: 600; }
+  .noeud-role { color: var(--texte-2); font-size: 12px; }
+  .noeud .boutons { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  .noeud .boutons button { font-size: 12px; padding: 3px 8px; }
+
+  /* Pastille d'état : toujours une couleur + un mot */
+  .etat { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; margin-top: 6px; }
+  .etat::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--couleur-etat); }
+  .etat.en-ligne  { --couleur-etat: var(--ok); }
+  .etat.demarrage { --couleur-etat: var(--attention); }
+  .etat.en-panne  { --couleur-etat: var(--panne); }
+
+  /* ---------- Tableaux ---------- */
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; color: var(--texte-2); font-weight: 500; }
+  th, td { padding: 4px 6px; border-bottom: 1px solid var(--bordure); }
+  td.nombre, th.nombre { text-align: right; font-variant-numeric: tabular-nums; }
+  .table-defilante { overflow-x: auto; }
+
+  /* ---------- Fichier récupéré ---------- */
+  .infos { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0 0 12px; }
+  .infos dt { color: var(--texte-2); }
+  .infos dd { margin: 0; overflow-wrap: anywhere; }
+  .apercu img, .apercu video { max-width: 100%; max-height: 420px; border-radius: 6px; }
+  .apercu iframe { width: 100%; height: 420px; border: 1px solid var(--bordure); border-radius: 6px; }
+  pre {
+    background: var(--fond-code); padding: 10px; border-radius: 6px; margin: 0;
+    max-height: 360px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px;
+  }
+
+  /* ---------- Journal des requêtes ---------- */
+  #section-journal { position: sticky; top: 12px; max-height: calc(100vh - 24px); display: flex; flex-direction: column; }
+  #journal { overflow-y: auto; display: grid; gap: 10px; }
+  .operation { border: 1px solid var(--bordure); border-radius: 8px; padding: 8px 10px; }
+  .operation-titre { font-weight: 600; }
+  .operation-titre .heure { color: var(--texte-2); font-weight: 400; margin-right: 6px; font-variant-numeric: tabular-nums; }
+  .operation table { margin-top: 6px; }
+  .operation .bilan { margin-top: 6px; font-size: 13px; }
+  .bilan.reussi::before { content: "✓ "; color: var(--ok); font-weight: 700; }
+  .bilan.rate::before   { content: "✗ "; color: var(--panne); font-weight: 700; }
+  .methode { font-family: ui-monospace, Consolas, monospace; font-size: 12px; font-weight: 600; }
+  .resultat-mort { color: var(--panne); font-weight: 600; }
+  .resultat-absent { color: var(--texte-2); font-style: italic; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Stockage distribué Reed-Solomon</h1>
+  <div class="sous-titre" id="sous-titre">Chargement…</div>
+</header>
+
+<main>
+  <div class="colonne">
+    <section id="section-noeuds">
+      <h2>1. Les nœuds</h2>
+      <div class="ligne">
+        <span id="resume-noeuds">…</span>
+        <button id="bouton-reparer">Réparer les morceaux manquants</button>
+      </div>
+      <div class="message" id="message-noeuds"></div>
+      <div class="grille-noeuds" id="grille-noeuds"></div>
+    </section>
+
+    <section id="section-envoi">
+      <h2>2. Stocker un fichier</h2>
+      <div class="ligne">
+        <input type="file" id="choix-fichier">
+        <button class="principal" id="bouton-envoyer" disabled>Envoyer au central</button>
+      </div>
+      <div class="discret" style="margin-top:6px">
+        Le central découpe le fichier en 6 morceaux, calcule 4 parités et envoie un morceau
+        à chaque nœud. Maximum 5 Mo (encodage en Python pur : environ 2 s par Mo).
+      </div>
+      <div class="message" id="message-envoi"></div>
+    </section>
+
+    <section id="section-fichiers">
+      <h2>3. Fichiers stockés</h2>
+      <div class="table-defilante">
+        <table>
+          <thead><tr><th>Nom</th><th class="nombre">Taille</th><th>Type</th><th></th></tr></thead>
+          <tbody id="liste-fichiers"></tbody>
+        </table>
+      </div>
+      <div class="discret" id="aucun-fichier">Aucun fichier pour l'instant.</div>
+    </section>
+
+    <section id="section-recuperation">
+      <h2>4. Fichier récupéré</h2>
+      <div id="zone-recuperation" class="discret">
+        Cliquez sur « Récupérer » dans la liste. Essayez après avoir mis des nœuds en panne !
+      </div>
+    </section>
+  </div>
+
+  <section id="section-journal">
+    <div class="ligne" style="justify-content:space-between;margin-bottom:8px">
+      <h2 style="margin:0">Requêtes envoyées aux nœuds (en direct)</h2>
+      <button id="bouton-effacer-journal">Effacer l'affichage</button>
+    </div>
+    <div id="journal"></div>
+  </section>
+</main>
+
+<script>
+"use strict";
+
+const TAILLE_MAX = 5 * 1024 * 1024;
+const NB_OPERATIONS_AFFICHEES = 40;
+let k = 6;
+
+// Raccourci pour document.getElementById
+const $ = (id) => document.getElementById(id);
+
+// ------------------------------------------------------------------
+// Petits outils
+// ------------------------------------------------------------------
+function formaterOctets(octets) {
+  if (octets < 1024) return `${octets} o`;
+  if (octets < 1024 * 1024) return `${(octets / 1024).toFixed(1)} Ko`;
+  return `${(octets / 1024 / 1024).toFixed(2)} Mo`;
+}
+
+function creer(balise, texte, classe) {
+  const element = document.createElement(balise);
+  if (texte !== undefined) element.textContent = texte;   // textContent : pas d'injection HTML
+  if (classe) element.className = classe;
+  return element;
+}
+
+function afficherMessage(id, texte, reussi) {
+  const zone = $(id);
+  zone.textContent = texte;
+  zone.className = "message " + (reussi ? "ok" : "erreur");
+}
+
+async function lireErreur(reponse) {
+  try { return (await reponse.json()).erreur; }
+  catch { return `Erreur HTTP ${reponse.status}`; }
+}
+
+// Le central n'accepte que lettres, chiffres, point, tiret et souligné.
+function nettoyerNom(nom) {
+  const sansAccents = nom.normalize("NFD").replace(/[̀-ͯ]/g, "");
+  return sansAccents.replace(/[^A-Za-z0-9._-]/g, "_");
+}
+
+async function sha256(octets) {
+  if (!window.crypto || !crypto.subtle) return null;     // page non sécurisée
+  const empreinte = await crypto.subtle.digest("SHA-256", octets);
+  return Array.from(new Uint8Array(empreinte), (o) => o.toString(16).padStart(2, "0")).join("");
+}
+
+// ------------------------------------------------------------------
+// 1. Les nœuds
+// ------------------------------------------------------------------
+const cartes = {};   // nom du nœud -> éléments de sa carte
+
+function creerCarteNoeud(nom) {
+  const carte = creer("div", undefined, "noeud");
+  const titre = creer("div", undefined, "noeud-titre");
+  const nomNoeud = creer("span", nom);
+  const morceaux = creer("span", "", "discret");
+  titre.append(nomNoeud, morceaux);
+
+  const role = creer("div", "", "noeud-role");
+  const etat = creer("div", "", "etat");
+  const boutons = creer("div", undefined, "boutons");
+  const boutonPanne = creer("button", "");
+  const boutonVider = creer("button", "Vider le disque");
+  boutons.append(boutonPanne, boutonVider);
+  carte.append(titre, role, etat, boutons);
+
+  boutonPanne.addEventListener("click", () =>
+    agirSurNoeud(nom, boutonPanne.dataset.action, boutonPanne));
+  boutonVider.addEventListener("click", () => agirSurNoeud(nom, "vider", boutonVider));
+
+  $("grille-noeuds").append(carte);
+  cartes[nom] = { carte, morceaux, role, etat, boutonPanne, boutonVider };
+}
+
+// Traduit l'état Docker + la réponse HTTP en un état lisible.
+function etatLisible(noeud) {
+  if (noeud.conteneur === "running") return noeud.vivant ? "en-ligne" : "demarrage";
+  if (noeud.conteneur === "inconnu") return noeud.vivant ? "en-ligne" : "en-panne";
+  return "en-panne";
+}
+
+const LIBELLES_ETAT = { "en-ligne": "en ligne", "demarrage": "démarrage…", "en-panne": "en panne" };
+
+function mettreAJourCarte(noeud, dockerDisponible) {
+  const c = cartes[noeud.nom];
+  const etat = etatLisible(noeud);
+  c.carte.classList.toggle("en-panne", etat === "en-panne");
+  c.role.textContent = `morceau ${noeud.role}`;
+  c.etat.className = "etat " + etat;
+  c.etat.textContent = LIBELLES_ETAT[etat];
+  c.morceaux.textContent = noeud.morceaux === null ? "" : `${noeud.morceaux} morceau(x)`;
+
+  const enPanne = etat === "en-panne";
+  c.boutonPanne.dataset.action = enPanne ? "demarrer" : "panne";
+  c.boutonPanne.textContent = enPanne ? "Redémarrer" : "Mettre en panne";
+  c.boutonPanne.disabled = !dockerDisponible || etat === "demarrage";
+  c.boutonVider.disabled = !dockerDisponible || etat !== "en-ligne";
+}
+
+async function rafraichirNoeuds() {
+  let donnees;
+  try {
+    donnees = await (await fetch("/noeuds")).json();
+  } catch {
+    $("resume-noeuds").textContent = "Central injoignable…";
+    return;
+  }
+  k = donnees.k;
+  $("sous-titre").textContent =
+    `k = ${donnees.k} morceaux de données + m = ${donnees.m} parités : ` +
+    `le fichier reste lisible tant qu'au plus ${donnees.m} nœuds sont en panne.`;
+
+  for (const noeud of donnees.noeuds) {
+    if (!cartes[noeud.nom]) creerCarteNoeud(noeud.nom);
+    mettreAJourCarte(noeud, donnees.docker_disponible);
+  }
+
+  const nbEnLigne = donnees.noeuds.filter((n) => n.vivant).length;
+  const lisible = nbEnLigne >= donnees.k;
+  $("resume-noeuds").textContent =
+    `${nbEnLigne}/${donnees.noeuds.length} nœuds en ligne — ` +
+    (lisible ? "lecture possible" : `lecture impossible (il en faut ${donnees.k})`);
+  if (!donnees.docker_disponible) {
+    afficherMessage("message-noeuds",
+      "Le central n'a pas accès à Docker (socket non monté) : pannes impossibles depuis la page.", false);
+  }
+}
+
+async function agirSurNoeud(nom, action, bouton) {
+  bouton.disabled = true;
+  const reponse = await fetch(`/noeuds/${nom}/${action}`, { method: "POST" });
+  if (!reponse.ok) afficherMessage("message-noeuds", await lireErreur(reponse), false);
+  await rafraichirNoeuds();
+}
+
+async function reparer() {
+  const bouton = $("bouton-reparer");
+  bouton.disabled = true;
+  afficherMessage("message-noeuds", "Réparation en cours…", true);
+  const reponse = await fetch("/reparer", { method: "POST" });
+  bouton.disabled = false;
+  if (!reponse.ok) {
+    afficherMessage("message-noeuds", await lireErreur(reponse), false);
+    return;
+  }
+  const rapport = await reponse.json();
+  const irreparables = Object.entries(rapport.fichiers).filter(([, r]) => r.erreur);
+  let texte = `${rapport.morceaux_repares} morceau(x) reconstruit(s).`;
+  for (const [nom, r] of irreparables) texte += ` '${nom}' irréparable : ${r.erreur}.`;
+  afficherMessage("message-noeuds", texte, irreparables.length === 0);
+  await rafraichirNoeuds();
+}
+
+// ------------------------------------------------------------------
+// 2. Envoi d'un fichier
+// ------------------------------------------------------------------
+async function envoyerFichier() {
+  const fichier = $("choix-fichier").files[0];
+  if (!fichier) return;
+  if (fichier.size > TAILLE_MAX) {
+    afficherMessage("message-envoi", `Fichier trop gros (${formaterOctets(fichier.size)}, maximum 5 Mo).`, false);
+    return;
+  }
+  const nom = nettoyerNom(fichier.name);
+  const bouton = $("bouton-envoyer");
+  bouton.disabled = true;
+  afficherMessage("message-envoi", `Envoi de '${nom}' : encodage Reed-Solomon en cours…`, true);
+
+  const debut = performance.now();
+  const reponse = await fetch(`/fichier/${encodeURIComponent(nom)}`, {
+    method: "POST",
+    headers: { "Content-Type": fichier.type || "application/octet-stream" },
+    body: fichier,
+  });
+  const duree = ((performance.now() - debut) / 1000).toFixed(2);
+  bouton.disabled = false;
+
+  if (!reponse.ok) {
+    afficherMessage("message-envoi", await lireErreur(reponse), false);
+    return;
+  }
+  const resultat = await reponse.json();
+  let texte = `'${nom}' stocké en ${duree} s : ${resultat.noeuds_ok.length}/10 nœuds ont reçu ` +
+              `leur morceau de ${formaterOctets(resultat.taille_morceau)}.`;
+  if (resultat.noeuds_en_echec.length) {
+    texte += ` Pas de morceau pour : ${resultat.noeuds_en_echec.join(", ")} (à réparer plus tard).`;
+  }
+  afficherMessage("message-envoi", texte, true);
+  await rafraichirFichiers();
+  await rafraichirNoeuds();
+}
+
+// ------------------------------------------------------------------
+// 3. Liste des fichiers
+// ------------------------------------------------------------------
+let fichiersConnus = {};   // nom -> métadonnées (taille, type, sha256)
+
+async function rafraichirFichiers() {
+  const fichiers = await (await fetch("/fichiers")).json();
+  fichiersConnus = Object.fromEntries(fichiers.map((f) => [f.nom, f]));
+
+  const corps = $("liste-fichiers");
+  corps.replaceChildren();
+  for (const fichier of fichiers) {
+    const ligne = document.createElement("tr");
+    const bouton = creer("button", "Récupérer");
+    bouton.addEventListener("click", () => recupererFichier(fichier.nom, bouton));
+    const celluleBouton = document.createElement("td");
+    celluleBouton.append(bouton);
+    ligne.append(creer("td", fichier.nom), creer("td", formaterOctets(fichier.taille), "nombre"),
+                 creer("td", fichier.type || "?", "discret"), celluleBouton);
+    corps.append(ligne);
+  }
+  $("aucun-fichier").style.display = fichiers.length ? "none" : "block";
+}
+
+// ------------------------------------------------------------------
+// 4. Récupération et affichage
+// ------------------------------------------------------------------
+let urlTemporaire = null;   // URL du dernier fichier affiché, libérée au suivant
+
+async function recupererFichier(nom, bouton) {
+  const zone = $("zone-recuperation");
+  bouton.disabled = true;
+  zone.className = "discret";
+  zone.textContent = `Récupération de '${nom}' auprès des nœuds…`;
+
+  const debut = performance.now();
+  const reponse = await fetch(`/fichier/${encodeURIComponent(nom)}`);
+  const duree = ((performance.now() - debut) / 1000).toFixed(2);
+  bouton.disabled = false;
+  zone.className = "";
+
+  if (!reponse.ok) {
+    zone.replaceChildren(creer("div", `Échec en ${duree} s : ${await lireErreur(reponse)}`, "message erreur"));
+    return;
+  }
+
+  const octets = await reponse.arrayBuffer();
+  const type = reponse.headers.get("Content-Type") || "application/octet-stream";
+  const blob = new Blob([octets], { type });
+  if (urlTemporaire) URL.revokeObjectURL(urlTemporaire);
+  urlTemporaire = URL.createObjectURL(blob);
+
+  const empreinte = await sha256(octets);
+  const attendue = fichiersConnus[nom] ? fichiersConnus[nom].sha256 : null;
+  zone.replaceChildren(
+    creerInfosRecuperation(nom, reponse.headers, octets.byteLength, type, duree, empreinte, attendue),
+    creerApercu(blob, type, octets),
+    creerLienTelechargement(nom));
+}
+
+function creerInfosRecuperation(nom, entetes, taille, type, duree, empreinte, attendue) {
+  const morts = entetes.get("X-Noeuds-Morts");
+  const reconstruits = entetes.get("X-Donnees-Reconstruites");
+  let verification = "non vérifiable ici";
+  if (empreinte && attendue) {
+    verification = empreinte === attendue
+      ? "✓ identique au fichier envoyé" : "✗ DIFFÉRENT du fichier envoyé";
+  }
+
+  const lignes = [
+    ["Fichier", `${nom} (${formaterOctets(taille)}, ${type})`],
+    ["Temps", `${duree} s`],
+    ["Morceaux reçus", `${entetes.get("X-Morceaux-Disponibles")}/10 (il en faut ${k})`],
+    ["Nœuds morts", morts || "aucun"],
+    ["Décodage", reconstruits
+      ? `morceaux de données ${reconstruits} reconstruits avec les parités`
+      : "inutile : les 6 morceaux de données étaient là"],
+    ["SHA-256", verification],
+  ];
+  const liste = creer("dl", undefined, "infos");
+  for (const [terme, valeur] of lignes) liste.append(creer("dt", terme), creer("dd", valeur));
+  return liste;
+}
+
+const TYPES_TEXTE = ["application/json", "application/xml", "application/javascript"];
+
+function creerApercu(blob, type, octets) {
+  const apercu = creer("div", undefined, "apercu");
+  if (type.startsWith("image/")) {
+    const image = creer("img");
+    image.src = urlTemporaire;
+    image.alt = "Image récupérée";
+    apercu.append(image);
+  } else if (type.startsWith("text/") || TYPES_TEXTE.includes(type)) {
+    const texte = new TextDecoder("utf-8").decode(octets.slice(0, 200000));
+    apercu.append(creer("pre", texte));
+  } else if (type === "application/pdf") {
+    const cadre = creer("iframe");
+    cadre.src = urlTemporaire;
+    cadre.title = "PDF récupéré";
+    apercu.append(cadre);
+  } else if (type.startsWith("audio/") || type.startsWith("video/")) {
+    const lecteur = creer(type.startsWith("audio/") ? "audio" : "video");
+    lecteur.src = urlTemporaire;
+    lecteur.controls = true;
+    apercu.append(lecteur);
+  } else {
+    apercu.append(creer("div", "Pas d'aperçu pour ce type : voici les 256 premiers octets.", "discret"),
+                  creer("pre", vidageHexa(new Uint8Array(octets, 0, Math.min(256, octets.byteLength)))));
+  }
+  return apercu;
+}
+
+function vidageHexa(octets) {
+  const lignes = [];
+  for (let debut = 0; debut < octets.length; debut += 16) {
+    const morceau = Array.from(octets.slice(debut, debut + 16));
+    const hexa = morceau.map((o) => o.toString(16).padStart(2, "0")).join(" ");
+    lignes.push(`${debut.toString(16).padStart(4, "0")}  ${hexa}`);
+  }
+  return lignes.join("\n");
+}
+
+function creerLienTelechargement(nom) {
+  const lien = creer("a", `Télécharger '${nom}'`);
+  lien.href = urlTemporaire;
+  lien.download = nom;
+  const bloc = creer("div");
+  bloc.style.marginTop = "10px";
+  bloc.append(lien);
+  return bloc;
+}
+
+// ------------------------------------------------------------------
+// Journal des requêtes (mis à jour chaque seconde)
+// ------------------------------------------------------------------
+let dernierNumero = 0;
+const operationsAffichees = {};   // numéro d'opération -> éléments de sa carte
+
+function creerCarteOperation(numero, heure, titre) {
+  const carte = creer("div", undefined, "operation");
+  const entete = creer("div", undefined, "operation-titre");
+  entete.append(creer("span", heure, "heure"), creer("span", titre));
+
+  const table = creer("table");
+  table.style.display = "none";            // affichée dès la première requête
+  const tete = document.createElement("thead");
+  tete.innerHTML = "<tr><th>Requête</th><th>Nœud</th><th>Résultat</th>" +
+                   "<th class='nombre'>Octets</th><th class='nombre'>Durée</th></tr>";
+  const corps = document.createElement("tbody");
+  table.append(tete, corps);
+  const bilan = creer("div", "", "bilan");
+  carte.append(entete, table, bilan);
+
+  const journal = $("journal");
+  journal.prepend(carte);                  // la plus récente en haut
+  while (journal.children.length > NB_OPERATIONS_AFFICHEES) journal.lastChild.remove();
+
+  operationsAffichees[numero] = { table, corps, bilan };
+  return operationsAffichees[numero];
+}
+
+function cellulesResultat(resultat) {
+  if (resultat === "ne répond pas") return creer("td", "ne répond pas", "resultat-mort");
+  if (resultat === 404) return creer("td", "404 absent", "resultat-absent");
+  return creer("td", resultat === 201 ? "201 stocké" : resultat === 200 ? "200 OK" : String(resultat));
+}
+
+function ajouterRequete(entree) {
+  const operation = operationsAffichees[entree.operation]
+    || creerCarteOperation(entree.operation, entree.heure, `Opération n°${entree.operation}`);
+  const ligne = document.createElement("tr");
+  const requete = creer("td");
+  requete.append(creer("span", entree.methode + " ", "methode"), creer("span", entree.chemin, "discret"));
+  ligne.append(requete, creer("td", entree.noeud), cellulesResultat(entree.resultat),
+               creer("td", formaterOctets(entree.octets), "nombre"),
+               creer("td", `${entree.duree_ms} ms`, "nombre"));
+  operation.corps.append(ligne);
+  operation.table.style.display = "";
+}
+
+function terminerOperation(entree) {
+  const operation = operationsAffichees[entree.operation];
+  if (!operation) return;
+  operation.bilan.textContent = entree.bilan;
+  operation.bilan.className = "bilan " + (entree.succes ? "reussi" : "rate");
+}
+
+let journalEnCours = false;   // évite deux rafraîchissements en même temps
+
+async function rafraichirJournal() {
+  if (journalEnCours) return;
+  journalEnCours = true;
+  let entrees = [];
+  try {
+    entrees = await (await fetch(`/journal?apres=${dernierNumero}`)).json();
+  } catch {
+    // central momentanément injoignable : on réessaiera
+  }
+  journalEnCours = false;
+  for (const entree of entrees) {
+    if (entree.sorte === "operation") creerCarteOperation(entree.operation, entree.heure, entree.titre);
+    else if (entree.sorte === "requete") ajouterRequete(entree);
+    else if (entree.sorte === "fin") terminerOperation(entree);
+    dernierNumero = entree.id;
+  }
+}
+
+// ------------------------------------------------------------------
+// Démarrage de la page
+// ------------------------------------------------------------------
+$("choix-fichier").addEventListener("change", () => {
+  $("bouton-envoyer").disabled = !$("choix-fichier").files.length;
+});
+$("bouton-envoyer").addEventListener("click", envoyerFichier);
+$("bouton-reparer").addEventListener("click", reparer);
+$("bouton-effacer-journal").addEventListener("click", () => {
+  $("journal").replaceChildren();
+  for (const numero in operationsAffichees) delete operationsAffichees[numero];
+});
+
+rafraichirNoeuds();
+rafraichirFichiers();
+rafraichirJournal();
+setInterval(rafraichirNoeuds, 2000);
+setInterval(rafraichirJournal, 1000);
+</script>
+</body>
+</html>

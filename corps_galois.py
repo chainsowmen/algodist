@@ -1,3 +1,24 @@
+"""
+Arithmétique dans le corps de Galois GF(2^8).
+
+Pourquoi GF(2^8) ? Parce qu'un élément du corps tient exactement dans un
+octet (256 valeurs) : on peut donc coder n'importe quel fichier octet par
+octet, et toutes les opérations (+, -, *, /) restent dans [0, 255] sans
+jamais déborder. C'est ce qui rend Reed-Solomon possible sur des données
+binaires.
+
+Représentation : un octet est vu comme un polynôme de degré < 8 à
+coefficients dans {0, 1}. Par exemple 0b00000101 = x^2 + 1.
+"""
+
+# Polynôme primitif x^8 + x^4 + x^3 + x^2 + 1 (0x11D = 285).
+POLYNOME_PRIMITIF = 0x11D
+# Nombre d'éléments du corps (tous les octets).
+TAILLE_CORPS = 256
+# Nombre d'éléments non nuls : 2 est un générateur, donc 2^255 = 1.
+ORDRE_MULTIPLICATIF = 255
+
+
 def _construire_tables():
     """
     Construit les tables gflog et gfilog.

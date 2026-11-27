@@ -57,6 +57,10 @@ code tolère vraiment *n'importe quelles* m pannes. Le test
 | `central.py`      | Classe `Central` : écriture, lecture, réparation, mise à jour delta |
 | `simulation.py`   | Scénarios commentés + Monte Carlo + graphique |
 | `tests.py`        | Tests unitaires (`unittest`) |
+| `noeud/`          | Version Docker : nœud de stockage HTTP (`noeud.py`, `Dockerfile`) |
+| `central/`        | Version Docker : coordinateur HTTP (`central.py`), interface web (`interface.html`), journal des requêtes, pilotage Docker |
+| `docker-compose.yml` | Version Docker : 1 central + 10 nœuds, un volume par nœud |
+| `scenarios.py`    | Version Docker : 5 scénarios de pannes + graphiques |
 
 ## Lancer le code
 
@@ -147,7 +151,149 @@ deviennent irrécupérables.
 
 ## Limites du prototype
 
-- Pas de réseau ni de concurrence : les appels aux nœuds sont synchrones.
+- Version locale : pas de réseau ni de concurrence (voir la version Docker ci-dessous).
 - La mise à jour exige que le nœud de données concerné soit vivant.
 - Les performances ne sont pas visées : les calculs se font octet par
   octet en Python pur, pour rester lisibles.
+
+---
+
+# Simulation distribuée avec Docker
+
+La même logique Reed-Solomon (`corps_galois.py`, `matrice.py`,
+`reed_solomon.py`, réutilisés tels quels) tourne cette fois sur
+**11 conteneurs** qui communiquent en HTTP : un central et 10 nœuds de
+stockage, avec **k = 6** morceaux de données et **m = 4** parités. Le
+système tolère donc **4 pannes** quelconques.
+
+## Architecture
+
+```
+                 machine hôte
+   scenarios.py ──── HTTP localhost:8000 ────┐
+        │                                    │
+        │ docker stop / start / exec         ▼
+        │                        ┌────────────────────────┐
+        │                        │ central  (Flask :8000) │  volume meta_central
+        │                        │ découpe, encode,       │  -> /meta/metadonnees.json
+        │                        │ décode, répare         │     (taille d'origine)
+        │                        └───────────┬────────────┘
+        │              réseau Docker "reseau_stockage" (HTTP, timeout 1 s)
+        │    ┌──────────┬──────────┬─────────┴──┬────────────┬────────────┐
+        ▼    ▼          ▼          ▼            ▼            ▼            ▼
+     ┌──────────┐ ┌──────────┐       ┌──────────┐ ┌──────────┐       ┌───────────┐
+     │ noeud1   │ │ noeud2   │  ...  │ noeud6   │ │ noeud7   │  ...  │ noeud10   │
+     │ morceau0 │ │ morceau1 │       │ morceau5 │ │ morceau6 │       │ morceau9  │
+     │ (donnée) │ │ (donnée) │       │ (donnée) │ │ (parité) │       │ (parité)  │
+     └────┬─────┘ └────┬─────┘       └────┬─────┘ └────┬─────┘       └────┬──────┘
+     donnees_noeud1  donnees_noeud2  donnees_noeud6  donnees_noeud7  donnees_noeud10
+       (/data)         (/data)          (/data)         (/data)         (/data)
+```
+
+- **Nœud** (`noeud/noeud.py`) : simple casier à morceaux, sans aucune
+  connaissance de Reed-Solomon.
+  `PUT /morceau/<nom>`, `GET /morceau/<nom>` (404 si absent),
+  `GET /sante`, `GET /liste`.
+- **Central** (`central/central.py`, port 8000) :
+  - `POST /fichier/<nom>` : découpe en 6 (avec padding), encode en 10
+    morceaux, envoie le morceau *i* à `noeud{i+1}`, mémorise la taille
+    d'origine ;
+  - `GET /fichier/<nom>` : interroge les 10 nœuds en parallèle (timeout
+    1 s), ignore les nœuds morts, décode à partir de 6 morceaux, retire le
+    padding. S'il manque des morceaux : HTTP 503 avec un message clair ;
+  - `GET /etat` : nœuds vivants / morts ;
+  - `POST /reparer` : pour chaque fichier, recrée les morceaux absents des
+    nœuds *vivants* (`ReedSolomon.reconstruire_morceau`).
+
+Le central journalise tout : `docker logs -f central` affiche par exemple
+`[Central] noeud4 ne répond pas` ou
+`[Central] 'fichier_test.bin' : morceau 2 reconstruit sur noeud3`.
+
+## Lancer
+
+Prérequis : Docker avec Docker Compose, et sur la machine hôte
+`pip install requests matplotlib`.
+
+```bash
+docker compose up --build -d     # construit et démarre les 11 conteneurs
+docker compose ps                # vérifier que tout est "running"
+python scenarios.py              # exécute les 5 scénarios
+docker compose down -v           # tout arrêter et supprimer les volumes
+```
+
+Essayer l'API à la main :
+
+```bash
+curl -X POST --data-binary @README.md localhost:8000/fichier/readme.md
+curl localhost:8000/etat
+docker stop noeud2 noeud7
+curl localhost:8000/fichier/readme.md -o relu.md
+docker start noeud2 noeud7
+curl -X POST localhost:8000/reparer
+```
+
+> **Windows avec Docker dans WSL** : lancer les commandes depuis WSL
+> (`cd /mnt/c/.../stockage_reed_solomon`), ou garder `python` sous Windows
+> en indiquant la commande docker :
+> `$env:COMMANDE_DOCKER = "wsl -d kali-linux docker"; python scenarios.py`.
+
+## Interface web : piloter la simulation à la main
+
+Une fois les conteneurs lancés, ouvrir **http://localhost:8000** dans le
+navigateur du PC. La page (`central/interface.html`, servie par le central)
+permet de :
+
+1. **voir les 10 nœuds** (en ligne / en panne, rôle, nombre de morceaux) et
+   les **mettre en panne** ou les **redémarrer** un par un (vrai
+   `docker stop` / `docker start`), ou **vider leur disque** ;
+2. **choisir un fichier** sur le PC et l'envoyer au central (5 Mo max) ;
+3. voir la **liste des fichiers stockés** ;
+4. **récupérer** un fichier et l'**afficher** (image, texte, PDF, audio,
+   vidéo, sinon vidage hexadécimal), avec le nombre de morceaux reçus, les
+   nœuds morts, les morceaux reconstruits par décodage et la vérification
+   SHA-256 par rapport au fichier envoyé ;
+5. suivre **en direct chaque requête HTTP envoyée aux nœuds** (`PUT` /
+   `GET`, nœud, résultat `200` / `404 absent` / `ne répond pas`, octets,
+   durée), regroupées par action ;
+6. lancer la **réparation** des morceaux manquants.
+
+Exemple à essayer : envoyer une image, mettre 4 nœuds en panne, la
+récupérer (elle s'affiche grâce aux parités), en mettre un 5ᵉ en panne
+(échec propre), redémarrer les nœuds, vider un disque, puis « Réparer ».
+
+Pour piloter Docker, le central a accès au socket Docker de la machine
+(`/var/run/docker.sock`, monté dans `docker-compose.yml`). C'est pratique
+pour une simulation sur sa propre machine, mais cela donne au conteneur un
+contrôle total sur Docker : à ne pas reproduire sur un vrai serveur. Les
+actions sont de toute façon limitées aux conteneurs `noeud1`…`noeud10`.
+
+Routes ajoutées pour l'interface : `GET /noeuds`, `POST /noeuds/<nom>/panne`,
+`POST /noeuds/<nom>/demarrer`, `POST /noeuds/<nom>/vider`, `GET /fichiers`,
+`GET /journal?apres=<n>`.
+
+> **Docker dans WSL** : WSL s'éteint quand aucun terminal WSL n'est
+> ouvert, et Docker s'arrête avec lui (la page ne répond plus). Garder un
+> terminal WSL ouvert pendant la simulation ; grâce à
+> `restart: unless-stopped`, les conteneurs repartent tout seuls dès que
+> WSL redémarre.
+
+## Les scénarios (`scenarios.py`)
+
+| Test | Ce qui est fait | Attendu |
+|------|-----------------|---------|
+| 1 | écrire 60 001 octets aléatoires puis relire | SHA-256 identique |
+| 2 | `docker stop` 1 nœud, puis 4 nœuds | lecture OK, SHA-256 identique |
+| 3 | `docker stop` 5 nœuds | HTTP 503 « il en faut au moins 6 » |
+| 4 | vider `/data` de noeud3 (`docker exec`), puis `/reparer` | morceau revenu, octet pour octet identique |
+| 5 | 50 essais, 0 à 6 pannes au hasard | 100 % si ≤ 4 pannes, 0 % au-delà ; temps mesurés |
+
+Dans le test 5, quand la panne est récupérable (≤ 4 nœuds), les nœuds
+redémarrent avec un disque vide et on mesure le temps de `/reparer`.
+Au-delà de 4, on considère une panne temporaire (les disques reviennent
+intacts), sinon le fichier serait perdu pour les essais suivants. Tous les
+nœuds sont redémarrés à la fin, même si un test échoue.
+
+Graphiques produits : `resultats_taux_reussite.png` et `resultats_temps.png`.
+
+![Taux de réussite (Docker)](resultats_taux_reussite.png)
+![Temps de lecture et de réparation](resultats_temps.png)
