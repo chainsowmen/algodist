@@ -71,6 +71,9 @@
   button:hover:not(:disabled) { border-color: var(--accent); }
   button:disabled { opacity: .45; cursor: default; }
   button.principal { background: var(--accent); color: var(--accent-texte); border-color: var(--accent); }
+  button.danger { color: var(--panne); }
+  button.danger:hover:not(:disabled) { border-color: var(--panne); }
+  button.danger.a-confirmer { background: var(--panne); color: #ffffff; border-color: var(--panne); }
   .ligne { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .discret { color: var(--texte-2); font-size: 13px; }
   .message { margin-top: 10px; padding: 8px 10px; border-radius: 6px; }
@@ -191,7 +194,11 @@
     </section>
 
     <section id="section-fichiers">
-      <h2>3. Fichiers stockés</h2>
+      <div class="ligne" style="justify-content:space-between;margin-bottom:12px">
+        <h2 style="margin:0">3. Fichiers stockés</h2>
+        <span id="place-tout-supprimer"></span>
+      </div>
+      <div class="message" id="message-fichiers" style="margin:0 0 10px"></div>
       <div class="table-defilante">
         <table>
           <thead><tr>
@@ -267,6 +274,35 @@ function afficherMessage(id, texte, reussi) {
 async function lireErreur(reponse) {
   try { return (await reponse.json()).erreur; }
   catch { return `Erreur HTTP ${reponse.status}`; }
+}
+
+/*
+ * Bouton pour une action définitive : le premier clic demande confirmation
+ * (le bouton passe au rouge « Confirmer ? »), le second, dans les 4 s, agit.
+ * On évite confirm() : la fenêtre du navigateur bloque toute la page.
+ */
+function boutonAConfirmer(texte, texteConfirmation, action) {
+  const bouton = creer("button", texte, "danger");
+  let minuteur = null;
+  const annuler = () => {
+    minuteur = null;
+    bouton.textContent = texte;
+    bouton.classList.remove("a-confirmer");
+  };
+  bouton.addEventListener("click", async () => {
+    if (!minuteur) {
+      bouton.textContent = texteConfirmation;
+      bouton.classList.add("a-confirmer");
+      minuteur = setTimeout(annuler, 4000);
+      return;
+    }
+    clearTimeout(minuteur);
+    annuler();
+    bouton.disabled = true;
+    await action();
+    bouton.disabled = false;
+  });
+  return bouton;
 }
 
 function badgeStatut(statut) {
@@ -470,8 +506,9 @@ async function rafraichirFichiers() {
     boutonLire.addEventListener("click", () => recupererFichier(fichier, boutonLire));
     const boutonMeta = creer("button", "Métadonnées");
     boutonMeta.addEventListener("click", () => basculerMetadonnees(fichier, ligne));
+    const boutonSupprimer = boutonAConfirmer("Supprimer", "Confirmer ?", () => supprimerFichier(fichier));
     const boutons = creer("div", undefined, "boutons");
-    boutons.append(boutonLire, boutonMeta);
+    boutons.append(boutonLire, boutonMeta, boutonSupprimer);
     const celluleBoutons = creer("td");
     celluleBoutons.append(boutons);
     const celluleAlgo = creer("td");
@@ -486,12 +523,57 @@ async function rafraichirFichiers() {
     corps.append(ligne);
   }
   $("aucun-fichier").style.display = fichiers.length ? "none" : "block";
+  boutonToutSupprimer.disabled = !fichiers.length;
 }
+
+// ------------------------------------------------------------------
+// Suppression d'un fichier ou de tous
+// ------------------------------------------------------------------
+// Les nœuds en panne gardent leur morceau : on le signale plutôt que de le cacher.
+function texteSuppression(rapports) {
+  let texte = `${rapports.length} fichier(s) supprimé(s).`;
+  for (const r of rapports.filter((r) => r.noeuds_injoignables.length)) {
+    texte += ` '${r.nom}' : morceau resté sur ${r.noeuds_injoignables.join(", ")} (injoignable).`;
+  }
+  return texte;
+}
+
+async function apresSuppression(reponse, idsSupprimes) {
+  if (!reponse.ok) {
+    afficherMessage("message-fichiers", await lireErreur(reponse), false);
+    return;
+  }
+  const resultat = await reponse.json();
+  const rapports = resultat.fichiers || [resultat];
+  afficherMessage("message-fichiers", texteSuppression(rapports), true);
+  if (fichierAffiche && (idsSupprimes === null || idsSupprimes.includes(fichierAffiche))) {
+    fichierAffiche = null;
+    $("zone-recuperation").className = "discret";
+    $("zone-recuperation").textContent = "Le fichier affiché a été supprimé.";
+  }
+  await Promise.all([rafraichirFichiers(), rafraichirNoeuds()]);
+}
+
+async function supprimerFichier(fichier) {
+  const reponse = await fetch(`/fichier/${fichier.id}`, { method: "DELETE" });
+  await apresSuppression(reponse, [fichier.id]);
+}
+
+async function supprimerTousLesFichiers() {
+  const reponse = await fetch("/fichiers", { method: "DELETE" });
+  await apresSuppression(reponse, null);
+}
+
+const boutonToutSupprimer = boutonAConfirmer("Tout supprimer", "Confirmer : tout supprimer ?",
+                                             supprimerTousLesFichiers);
 
 // ------------------------------------------------------------------
 // 4. Lecture : badge intact / dégradé / perdu
 // ------------------------------------------------------------------
+let fichierAffiche = null;   // id du fichier montré en section 4
+
 async function recupererFichier(fichier, bouton) {
+  fichierAffiche = fichier.id;
   const zone = $("zone-recuperation");
   bouton.disabled = true;
   zone.className = "discret";
@@ -675,6 +757,7 @@ $("bouton-envoyer").addEventListener("click", envoyerFichier);
 $("choix-algo").addEventListener("change", afficherExplicationAlgo);
 afficherExplicationAlgo();
 $("bouton-reparer").addEventListener("click", reparer);
+$("place-tout-supprimer").replaceWith(boutonToutSupprimer);
 $("bouton-effacer-journal").addEventListener("click", () => {
   $("journal").replaceChildren();
   for (const numero in operationsAffichees) delete operationsAffichees[numero];

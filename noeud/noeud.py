@@ -9,6 +9,7 @@ central.
 Routes HTTP :
     PUT /morceau/<nom>   stocke le corps de la requête sous ce nom
     GET /morceau/<nom>   renvoie le morceau (404 s'il est absent)
+    DELETE /morceau/<nom>  supprime le morceau (404 s'il est absent)
     GET /sante           répond si le nœud est en vie
     GET /liste           liste les morceaux présents
 """
@@ -58,6 +59,17 @@ def lire_morceau(nom):
     with open(chemin, "rb") as fichier:
         contenu = fichier.read()
     return contenu, 200, {"Content-Type": "application/octet-stream"}
+
+
+@app.delete("/morceau/<nom>")
+def supprimer_morceau(nom):
+    """Supprime le morceau ; 404 s'il n'existe pas (le central considère alors que c'est fait)."""
+    chemin = chemin_morceau(nom)
+    if not os.path.exists(chemin):
+        abort(404, description=f"Morceau '{nom}' absent de {NOM_NOEUD}")
+    os.remove(chemin)
+    journal(f"morceau '{nom}' supprimé")
+    return jsonify({"noeud": NOM_NOEUD, "morceau": nom, "supprime": True})
 
 
 @app.get("/sante")

@@ -127,3 +127,15 @@ def test_liste_des_fichiers_ignore_les_metriques(central):
 
 def test_algorithme_inconnu(central):
     assert central.envoyer(b"x", "x.bin", "raid5").status_code == 400
+
+
+@pytest.mark.parametrize("type_envoye", [None, "application/x-www-form-urlencoded", "application/pdf"])
+def test_envoi_en_corps_brut_comme_curl(central, type_envoye):
+    """curl --data-binary envoie le corps en x-www-form-urlencoded : il ne doit pas être perdu."""
+    contenu = b"%PDF-1.4 contenu=binaire&a=b \x00\x01\x02" * 10
+    entetes = {"Content-Type": type_envoye} if type_envoye else {}
+    reponse = central.client.post("/fichier?algo=rs&nom=rapport.pdf", data=contenu, headers=entetes)
+    meta = central.module.metadonnees.lire(reponse.json["id"])
+    assert meta["taille"] == len(contenu)
+    assert meta["sha256"] == hashlib.sha256(contenu).hexdigest()
+    assert meta["type_mime"] == "application/pdf"            # deviné par l'extension si imprécis

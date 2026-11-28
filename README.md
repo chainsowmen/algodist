@@ -58,7 +58,7 @@ requests) :
 ```
 
 - Un **nœud** (`noeud/noeud.py`) est un simple casier : `PUT /morceau/<nom>`,
-  `GET /morceau/<nom>`, `GET /sante`, `GET /liste`. Il ne sait rien du codage.
+  `GET /morceau/<nom>`, `DELETE /morceau/<nom>`, `GET /sante`, `GET /liste`. Il ne sait rien du codage.
 - Le **central** (`central/`) ne stocke aucun morceau, seulement les
   métadonnées. Il lit **le moins possible** : d'abord le plan de lecture du
   code, et tout le reste seulement en mode dégradé.
@@ -216,7 +216,10 @@ python scenarios.py               # scénarios sur les vrais conteneurs (Docker 
    **LRC**), puis le fichier (5 Mo au plus), puis « Envoyer au central ».
 3. **Fichiers stockés** : nom, algorithme, taille, type, paramètres,
    dimensions de l'image, état complet / incomplet. Le bouton
-   **Métadonnées** déplie le JSON complet du fichier.
+   **Métadonnées** déplie le JSON complet du fichier. **Supprimer** efface
+   un fichier, **Tout supprimer** (en haut de la section) les efface tous.
+   Comme c'est définitif, le premier clic fait passer le bouton au rouge
+   (« Confirmer ? ») et seul un second clic dans les 4 secondes supprime.
 4. **Lire** : le fichier est relu et affiché avec un badge **intact**,
    **dégradé** ou **perdu**, le pourcentage récupéré, les morceaux et les
    octets (ou lignes) perdus. Pour une **image dégradée**, l'original, la
@@ -238,6 +241,8 @@ python scenarios.py               # scénarios sur les vrais conteneurs (Docker 
 | `GET /telecharger/<id>/<version>` | `fichier`, `brute`, `interpolee` ou `original` (`?telecharger=1` pour forcer le téléchargement) |
 | `GET /fichiers` | liste des fichiers (résumé des métadonnées) |
 | `GET /metadonnees/<id>` | métadonnées complètes |
+| `DELETE /fichier/<id>` | supprime un fichier : métadonnées, puis ses 10 morceaux |
+| `DELETE /fichiers` | supprime **tous** les fichiers (les métriques sont gardées) |
 | `GET /etat` | nœuds vivants et morceau de chaque fichier sur chaque nœud |
 | `POST /noeud/<n>/panne` | `docker stop noeud<n>` |
 | `POST /noeud/<n>/relancer` | `docker start noeud<n>` |
@@ -264,6 +269,9 @@ curl -X POST localhost:8000/noeud/2/panne
 curl -X POST localhost:8000/noeud/2/relancer
 curl -X POST localhost:8000/reparer
 curl localhost:8000/metriques
+
+curl -X DELETE localhost:8000/fichier/3d59200d9f20   # un fichier
+curl -X DELETE localhost:8000/fichiers               # tous les fichiers
 ```
 
 ---
@@ -440,7 +448,7 @@ aléatoires).
 ### Tests (pytest)
 
 ```bash
-python -m pytest          # 106 tests (+ 5553 sous-tests), environ 10 s
+python -m pytest          # 112 tests (+ 5553 sous-tests), environ 10 s
 ```
 
 | Fichier | Ce qui est vérifié |
@@ -451,7 +459,8 @@ python -m pytest          # 106 tests (+ 5553 sous-tests), environ 10 s
 | `test_decoupage.py` | découpages contigu et entrelacé (aller-retour), plages perdues, fonctions du benchmark |
 | `test_metadonnees.py` | métadonnées écrites **avant** le premier envoi (nœuds simulés), contenu, placement, image en pixels bruts entrelacés, `complet` |
 | `test_mode_degrade.py` | avec m + 1 pannes et plus : pas `perdu` tant qu'une donnée survit, octets survivants exacts ; images (RGB, L, RGBA) : dimensions et mode ; scénarios de bout en bout ; morceau corrompu |
-| `test_api.py` | `/etat`, pannes, réparation (6 lectures RS, 3 LRC), réparation locale au-delà de la tolérance, métriques |
+| `test_api.py` | `/etat`, pannes, réparation (6 lectures RS, 3 LRC), réparation locale au-delà de la tolérance, métriques, suppression (un fichier, tous, nœud injoignable) |
+| `test_noeud.py` | le nœud de stockage : stocker, lire, supprimer un morceau |
 | `test_metriques.py` | enregistrement et résumé des métriques |
 
 Les tests du central n'utilisent ni Docker ni le réseau : `tests/conftest.py`
@@ -601,6 +610,10 @@ systématiques (lecture = recoller D1..D6) et passent par la même boucle
   d'une seconde de `requests` ne couvre probablement pas la résolution DNS
   du nom d'un conteneur arrêté. Amélioration : garder en cache la liste des
   nœuds vivants, ou viser les nœuds par adresse IP.
+- **Suppression et nœuds en panne** : un nœud injoignable au moment d'une
+  suppression garde son morceau (signalé dans la réponse et sur le site).
+  Ce morceau orphelin est inoffensif (plus aucune métadonnée ne le cite),
+  mais il occupe de la place ; `/reparer` pourrait les nettoyer.
 - **Réparation manuelle** : `/reparer` est déclenchée à la main et ne
   recrée les morceaux que sur les nœuds vivants.
 - **Métriques** : `metriques.json` est réécrit en entier à chaque opération

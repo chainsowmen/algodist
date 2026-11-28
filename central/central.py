@@ -28,6 +28,8 @@ API (port 8000) :
     GET  /telecharger/<id>/<version>   fichier, brute, interpolee ou original
     GET  /fichiers                     liste des fichiers (résumé des métadonnées)
     GET  /metadonnees/<id>             métadonnées complètes d'un fichier
+    DELETE /fichier/<id>               supprime un fichier (métadonnées + morceaux)
+    DELETE /fichiers                   supprime TOUS les fichiers
     GET  /etat                         nœuds vivants et morceaux de chacun
     POST /noeud/<n>/panne              docker stop  noeud<n>
     POST /noeud/<n>/relancer           docker start noeud<n>
@@ -41,6 +43,7 @@ Pages web : / (interface) et /comparaison (graphiques RS / LRC).
 
 import mimetypes
 import os
+import shutil
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -174,6 +177,8 @@ def requete_noeud(operation, methode, noeud, chemin, donnees=None):
         resultat, nb_octets = "ne répond pas", 0
     elif methode == "PUT":
         resultat, nb_octets = reponse.status_code, len(donnees)
+    elif methode == "DELETE":
+        resultat, nb_octets = reponse.status_code, 0
     else:
         resultat = reponse.status_code
         nb_octets = len(reponse.content) if reponse.status_code == 200 else 0
@@ -281,8 +286,15 @@ def deviner_type(nom, type_recu):
 
 
 def contenu_envoye():
-    """(nom, contenu, type) depuis un formulaire (champ "fichier") ou un corps brut."""
-    fichier = request.files.get("fichier")
+    """
+    (nom, contenu, type) depuis un formulaire (champ "fichier") ou un corps brut.
+
+    On ne touche à request.files que pour un vrai formulaire multipart :
+    sinon Flask analyserait le corps comme un formulaire (curl --data-binary
+    envoie "application/x-www-form-urlencoded") et le consommerait, et
+    get_data() renverrait un contenu vide.
+    """
+    fichier = request.files.get("fichier") if request.mimetype == "multipart/form-data" else None
     if fichier is not None:
         nom = nom_propre(fichier.filename)
         return nom, fichier.read(), deviner_type(nom, fichier.mimetype)
@@ -454,6 +466,58 @@ def lire_metadonnees(id_fichier):
     if meta is None:
         return reponse_erreur(f"Fichier inconnu : {id_fichier}", 404)
     return jsonify(meta)
+
+
+# ----------------------------------------------------------------------
+# Suppression
+# ----------------------------------------------------------------------
+def supprimer_morceau(operation, id_fichier, index):
+    """
+    Demande au nœud d'effacer le morceau. Un 404 compte comme un succès :
+    le morceau n'est plus là, c'est ce qu'on voulait (disque vidé, etc.).
+    """
+    reponse = requete_noeud(operation, "DELETE", NOEUDS[index], f"/morceau/{nom_morceau(id_fichier, index)}")
+    return reponse is not None and reponse.status_code in (200, 404)
+
+
+def supprimer_fichier(operation, meta):
+    """
+    D'abord les métadonnées, puis les morceaux. Dans cet ordre, un arrêt
+    en cours de route ne laisse que des morceaux orphelins, invisibles et
+    sans danger ; l'ordre inverse laisserait un fichier listé mais
+    incomplet. Les nœuds injoignables gardent leur morceau : on les signale.
+    """
+    metadonnees.supprimer(meta["id"])
+    if os.path.exists(chemin_reference(meta["id"])):
+        os.remove(chemin_reference(meta["id"]))
+    shutil.rmtree(os.path.dirname(chemin_version(meta["id"], "fichier")), ignore_errors=True)
+
+    supprimes = en_parallele(lambda index: supprimer_morceau(operation, meta["id"], index), range(N))
+    restes = [NOEUDS[i] for i in range(N) if not supprimes[i]]
+    journal(f"'{meta['nom']}' [{meta['id']}] supprimé"
+            + (f", morceaux restés sur {', '.join(restes)} (injoignables)" if restes else ""))
+    return {"id": meta["id"], "nom": meta["nom"], "morceaux_supprimes": N - len(restes),
+            "noeuds_injoignables": restes}
+
+
+@app.delete("/fichier/<id_fichier>")
+def supprimer_un_fichier(id_fichier):
+    meta = metadonnees.lire(id_fichier)
+    if meta is None:
+        return reponse_erreur(f"Fichier inconnu : {id_fichier}", 404)
+    operation = journal_requetes.nouvelle_operation(f"Suppression de '{meta['nom']}'")
+    rapport = supprimer_fichier(operation, meta)
+    journal_requetes.terminer_operation(operation, True, f"{rapport['morceaux_supprimes']}/{N} morceaux supprimés")
+    return jsonify(rapport)
+
+
+@app.delete("/fichiers")
+def supprimer_tous_les_fichiers():
+    metas = metadonnees.lister()
+    operation = journal_requetes.nouvelle_operation(f"Suppression de tous les fichiers ({len(metas)})")
+    rapports = [supprimer_fichier(operation, meta) for meta in metas]
+    journal_requetes.terminer_operation(operation, True, f"{len(rapports)} fichier(s) supprimé(s)")
+    return jsonify({"nb_supprimes": len(rapports), "fichiers": rapports})
 
 
 # ----------------------------------------------------------------------

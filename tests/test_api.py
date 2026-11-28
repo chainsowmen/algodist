@@ -5,6 +5,8 @@ des nœuds simulés (voir conftest.py).
 Lancer depuis la racine du projet :  python -m pytest tests -q
 """
 
+import os
+
 import pytest
 
 
@@ -103,3 +105,51 @@ def test_metriques_enregistrent_statut_et_pourcentage(central):
 def test_pages_web(central):
     assert central.client.get("/").status_code == 200
     assert central.client.get("/comparaison").status_code == 200
+
+
+# ----------------------------------------------------------------------
+# Suppression
+# ----------------------------------------------------------------------
+def noms_sur_les_disques(central):
+    return {nom for disque in central.reseau.disques.values() for nom in disque}
+
+
+def test_supprimer_un_fichier_efface_metadonnees_et_morceaux(central):
+    from conftest import image_test
+    png, _image = image_test()
+    a = central.envoyer(png, "a.png", "lrc").json["id"]
+    b = central.envoyer(b"b" * 100, "b.txt", "rs").json["id"]
+    central.client.get(f"/fichier/{a}")                       # crée les versions restituées
+
+    rapport = central.client.delete(f"/fichier/{a}").json
+    assert rapport["morceaux_supprimes"] == 10 and rapport["noeuds_injoignables"] == []
+    assert central.client.get(f"/metadonnees/{a}").status_code == 404
+    assert [f["id"] for f in central.client.get("/fichiers").json] == [b]
+    assert not any(nom.startswith(a) for nom in noms_sur_les_disques(central))
+    assert not (central.dossier / "references" / f"{a}.png").exists()
+    assert not (central.dossier / "restitutions" / a).exists()
+    # L'autre fichier n'est pas touché.
+    assert central.client.get(f"/fichier/{b}").json["statut"] == "intact"
+
+
+def test_supprimer_avec_un_noeud_injoignable(central):
+    id_fichier = central.envoyer(b"x" * 100, "x.bin").json["id"]
+    central.reseau.tuer(4)
+    rapport = central.client.delete(f"/fichier/{id_fichier}").json
+    assert rapport["morceaux_supprimes"] == 9
+    assert rapport["noeuds_injoignables"] == ["noeud4"]
+    assert central.client.get("/fichiers").json == []          # plus listé malgré tout
+
+
+def test_supprimer_tous_les_fichiers(central):
+    for nom in ("un.txt", "deux.txt", "trois.txt"):
+        central.envoyer(nom.encode() * 10, nom)
+    rapport = central.client.delete("/fichiers").json
+    assert rapport["nb_supprimes"] == 3
+    assert central.client.get("/fichiers").json == []
+    assert noms_sur_les_disques(central) == set()
+    assert os.path.exists(central.dossier / "metriques.json")  # les mesures sont gardées
+
+
+def test_supprimer_un_fichier_inconnu(central):
+    assert central.client.delete("/fichier/000000000000").status_code == 404

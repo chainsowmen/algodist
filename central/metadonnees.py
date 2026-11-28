@@ -94,6 +94,15 @@ def lire(id_fichier, dossier=None):
         return None
 
 
+def supprimer(id_fichier, dossier=None):
+    """Supprime le JSON du fichier. Renvoie False s'il n'existait pas."""
+    try:
+        os.remove(chemin(id_fichier, dossier))
+        return True
+    except (FileNotFoundError, ValueError):
+        return False
+
+
 def lister(dossier=None):
     """Toutes les métadonnées, de la plus récente à la plus ancienne."""
     dossier = dossier or DOSSIER_META

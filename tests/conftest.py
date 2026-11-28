@@ -79,6 +79,8 @@ class FauxReseau:
                 self.avant_chaque_envoi(noeud, nom)
             disque[nom] = bytes(data)
             return FausseReponse(201)
+        if methode == "DELETE":
+            return FausseReponse(200 if disque.pop(nom, None) is not None else 404)
         if nom in disque:
             return FausseReponse(200, disque[nom])
         return FausseReponse(404)
