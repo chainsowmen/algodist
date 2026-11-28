@@ -3,7 +3,7 @@ Tests de l'interface commune (codage.py) : les MÊMES tests tournent sur
 Reed-Solomon et sur LRC, ce qui garantit que le central peut utiliser
 l'un ou l'autre sans rien changer.
 
-Lancer depuis la racine du projet :  python -m unittest discover -s tests -v
+Lancer depuis la racine du projet :  python -m pytest
 """
 
 import hashlib
@@ -13,6 +13,7 @@ import unittest
 
 from codage import ALGORITHMES, Codage, ErreurDecodage, fabrique_codage
 from lrc import LRC
+from matrice import extraire_lignes, rang_matrice
 from reed_solomon import ReedSolomon
 
 # Nombre de pannes que chaque code tolère QUELLES QUE SOIENT les pannes.
@@ -48,6 +49,23 @@ class TestFabrique(unittest.TestCase):
         # Même place disque pour les deux : 10 morceaux pour 6 de données.
         for nom in ALGORITHMES:
             self.assertAlmostEqual(fabrique_codage(nom).surcout(), 10 / 6)
+
+    def test_tolerance_et_parametres(self):
+        rs, lrc = fabrique_codage("rs"), fabrique_codage("lrc")
+        self.assertEqual(rs.tolerance(), 4)
+        self.assertEqual(lrc.tolerance(), 3)
+        self.assertEqual(rs.parametres(), {"k": 6, "m": 4})
+        self.assertEqual(lrc.parametres(), {"k": 6, "l": 2, "r": 2})
+        for nom in ALGORITHMES:
+            self.assertEqual(fabrique_codage(nom).tolerance(), TOLERANCE_GARANTIE[nom])
+
+    def test_codes_systematiques(self):
+        """Les k premières lignes de la matrice génératrice sont l'identité."""
+        for nom in ALGORITHMES:
+            codage = fabrique_codage(nom)
+            for i in range(codage.k):
+                attendu = [1 if j == i else 0 for j in range(codage.k)]
+                self.assertEqual(codage.matrice_generatrice[i], attendu)
 
 
 class TestToutesLesPannes(unittest.TestCase):
@@ -122,6 +140,49 @@ class TestReparation(unittest.TestCase):
             codage = fabrique_codage(nom)
             self.assertEqual(codage.plan_lecture(range(codage.n), range(codage.k)),
                              list(range(codage.k)))
+
+
+class TestDecodagePartiel(unittest.TestCase):
+    """decoder_partiel() doit trouver EXACTEMENT les données récupérables, avec les bons octets."""
+
+    @staticmethod
+    def recuperable_par_le_rang(codage, disponibles, j):
+        """
+        Vérification indépendante : D_j est récupérable si ajouter l'équation
+        "D_j = ?" (le vecteur e_j) n'augmente pas le rang des lignes disponibles.
+        """
+        lignes = extraire_lignes(codage.matrice_generatrice, sorted(disponibles))
+        e_j = [1 if c == j else 0 for c in range(codage.k)]
+        return rang_matrice(lignes + [e_j]) == rang_matrice(lignes)
+
+    def test_toutes_les_pannes(self):
+        for nom in ALGORITHMES:
+            codage = fabrique_codage(nom)
+            donnees = donnees_aleatoires(codage.k, 8, graine=11)
+            morceaux = codage.encoder(donnees)
+            for nb_pannes in range(codage.n + 1):
+                for pannes in itertools.combinations(range(codage.n), nb_pannes):
+                    disponibles = {i: morceaux[i] for i in range(codage.n) if i not in pannes}
+                    retrouves = codage.decoder_partiel(disponibles)
+                    attendus = {j for j in range(codage.k)
+                                if disponibles and self.recuperable_par_le_rang(codage, disponibles, j)}
+                    with self.subTest(algo=nom, pannes=pannes):
+                        self.assertEqual(set(retrouves), attendus)
+                        self.assertEqual(sorted(retrouves), codage.donnees_recuperables(disponibles))
+                        for j, contenu in retrouves.items():
+                            self.assertEqual(contenu, donnees[j])
+
+    def test_lrc_repare_un_groupe_meme_au_dela_de_la_tolerance(self):
+        """5 pannes : D1, D2, Q1, Q2 et D4. Le groupe 2 se répare par XOR (D4 = D5^D6^P2)."""
+        lrc = fabrique_codage("lrc")
+        donnees = donnees_aleatoires(6, 10, graine=12)
+        morceaux = lrc.encoder(donnees)
+        pannes = {0, 1, 8, 9, 3}
+        disponibles = {i: morceaux[i] for i in range(10) if i not in pannes}
+        self.assertFalse(lrc.est_recuperable(disponibles))
+        retrouves = lrc.decoder_partiel(disponibles)
+        self.assertEqual(sorted(retrouves), [2, 3, 4, 5])
+        self.assertEqual(retrouves[3], donnees[3])
 
 
 if __name__ == "__main__":

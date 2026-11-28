@@ -172,6 +172,8 @@ const octetsCourts = (o) => (o < 1024 ? `${Math.round(o)} o`
 const msCourtes = (v) => `${Math.round(v)} ms`;
 const formaterMs = (v) => (v === null || v === undefined ? "–" : `${v.toFixed(1)} ms`);
 const formaterPourcent = (v) => (v === null || v === undefined ? "–" : `${Math.round(v * 100)} %`);
+// Le central enregistre déjà des pourcentages (0 à 100), pas des fractions.
+const formaterPourcentBrut = (v) => (v === null || v === undefined ? "–" : `${Math.round(v)} %`);
 const formaterNombre = (v, decimales = 1) =>
   (v === null || v === undefined ? "–" : String(Number(v.toFixed(decimales))).replace(".", ","));
 
@@ -194,6 +196,9 @@ function lignesDuTableau() {
     ["Temps d'encodage moyen (mesuré)", (a) => me(a).ecriture.temps_encodage_ms_moyen, formaterMs, true],
     ["Temps de décodage moyen en lecture (mesuré)", (a) => me(a).lecture.temps_decodage_ms_moyen, formaterMs, true],
     ["Taux de survie des lectures (mesuré)", (a) => me(a).lecture.taux_succes, formaterPourcent, false],
+    ["Pourcentage moyen récupéré avec 5 pannes (théorique)", (a) => th(a).pourcentage_recupere["5"], formaterPourcent, false],
+    ["Pourcentage moyen récupéré en mode dégradé (mesuré)", (a) => me(a).pourcentage_moyen_degrade, formaterPourcentBrut, false],
+    ["Lectures en mode dégradé (mesuré)", (a) => me(a).nb_lectures_degradees, (v) => `${v}`, null],
     ["Opérations mesurées", (a) => me(a).nb_operations, (v) => `${v}`, null],
   ];
 }
@@ -216,6 +221,15 @@ function remplirTableau() {
   }
 }
 
+// « intact », « dégradé (52 %) », « perdu » pour une lecture ; réussi / échec sinon.
+function resultatOperation(e) {
+  if (e.operation === "lecture" && e.statut) {
+    if (e.statut === "degrade") return `dégradé (${formaterPourcentBrut(e.pourcentage_recupere)})`;
+    return e.statut;
+  }
+  return e.succes ? "✓ réussi" : "✗ échec";
+}
+
 function remplirDernieres() {
   const corps = $("dernieres");
   corps.replaceChildren();
@@ -227,7 +241,7 @@ function remplirDernieres() {
       creer("td", e.fichier), creer("td", formaterOctets(e.taille), "nombre"),
       creer("td", formaterMs(e.temps_encodage_ms), "nombre"), creer("td", formaterMs(e.temps_decodage_ms), "nombre"),
       creer("td", e.morceaux_lus ?? "–", "nombre"), creer("td", formaterOctets(e.octets_transferes), "nombre"),
-      creer("td", e.nb_pannes ?? "–", "nombre"), creer("td", e.succes ? "✓ réussi" : "✗ échec"));
+      creer("td", e.nb_pannes ?? "–", "nombre"), creer("td", resultatOperation(e)));
     corps.append(ligne);
   }
   $("aucune-mesure").style.display = entrees.length ? "none" : "block";
@@ -367,15 +381,29 @@ function dessinerGraphiques() {
     parAlgo((a) => [me[a].ecriture.temps_encodage_ms_moyen, me[a].lecture.temps_decodage_ms_moyen]),
     formaterMs, { formatEtiquette: msCourtes });
 
-  // 6 catégories x 2 algorithmes : trop de barres pour écrire chaque valeur,
+  // 9 catégories x 2 algorithmes : trop de barres pour écrire chaque valeur,
   // on met plutôt les valeurs dans un petit tableau sous le graphique.
-  const pannes = ["0", "1", "2", "3", "4", "5"];
+  const pannes = ["0", "1", "2", "3", "4", "5", "6", "7", "8"];
   const reglagesSurvie = { etiquettes: false, max: 1, tableau: true };
   graphiqueBarres("Taux de survie (théorique)", "Part des combinaisons de pannes où le fichier reste lisible, par nombre de pannes (plus haut = mieux).",
     pannes, parAlgo((a) => pannes.map((p) => th[a].taux_recuperation[p])), formaterPourcent, reglagesSurvie);
 
   graphiqueBarres("Taux de survie (mesuré)", "Part des lectures réussies, par nombre de nœuds en panne au moment de la lecture.",
     pannes, parAlgo((a) => pannes.map((p) => (me[a].survie_par_nb_pannes[p] || {}).taux)), formaterPourcent, reglagesSurvie);
+
+  // Au-delà de la tolérance, on ne relit plus tout, mais on récupère encore une partie.
+  const auDela = ["5", "6", "7", "8"];
+  graphiqueBarres("Pourcentage récupéré en mode dégradé (théorique)",
+    "Part moyenne des données retrouvées quand on ne peut plus tout décoder (toutes les combinaisons de pannes, plus haut = mieux).",
+    auDela, parAlgo((a) => auDela.map((p) => th[a].pourcentage_recupere[p])), formaterPourcent,
+    reglagesSurvie);
+
+  graphiqueBarres("Pourcentage récupéré (mesuré)",
+    "Moyenne du pourcentage d'octets récupérés à la lecture, par nombre de nœuds en panne (intact = 100 %).",
+    pannes, parAlgo((a) => pannes.map((p) => {
+      const v = me[a].pourcentage_moyen_par_nb_pannes[p];
+      return v === undefined || v === null ? null : v / 100;
+    })), formaterPourcent, reglagesSurvie);
 }
 
 // ------------------------------------------------------------------

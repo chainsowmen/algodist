@@ -10,15 +10,17 @@ Par sécurité, les fonctions publiques n'acceptent que les noms de la
 liste NOEUDS : impossible d'arrêter le central ou un autre conteneur.
 """
 
-import docker
-
 _client = None
 
 
 def _client_docker():
-    """Connexion à Docker, créée à la première utilisation."""
+    """
+    Connexion à Docker, créée à la première utilisation. L'import est fait
+    ici pour que le central puisse être testé sans le paquet docker.
+    """
     global _client
     if _client is None:
+        import docker
         _client = docker.from_env()
     return _client
 

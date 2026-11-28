@@ -1,7 +1,7 @@
 """
 Tests du module central/metriques.py (sans lancer Flask ni Docker).
 
-Lancer depuis la racine du projet :  python -m unittest discover -s tests -v
+Lancer depuis la racine du projet :  python -m pytest
 """
 
 import os

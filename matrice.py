@@ -153,3 +153,62 @@ def rang_matrice(matrice):
                          for a, b in zip(lignes[i], lignes[rang])]
         rang += 1
     return rang
+
+
+def combinaisons_unitaires(matrice):
+    """
+    Quelles colonnes (inconnues) peut-on isoler avec ces lignes (équations) ?
+
+    On cherche, pour chaque inconnue j, une combinaison c des lignes telle
+    que c x matrice = e_j (le vecteur qui vaut 1 en j et 0 ailleurs) : la
+    même combinaison appliquée aux morceaux donne alors la donnée j.
+
+    Méthode : Gauss-Jordan sur [matrice | I]. La partie droite garde la
+    trace des combinaisons de lignes effectuées. À la fin, la donnée j est
+    récupérable si et seulement si une ligne réduite vaut exactement e_j
+    (les lignes réduites ont des pivots distincts, donc e_j ne peut pas
+    s'obtenir autrement).
+
+    Renvoie {j: combinaison (liste de len(matrice) coefficients)}.
+    C'est ce qui permet le mode dégradé : même avec trop peu de morceaux
+    pour TOUT décoder, certains sous-systèmes restent résolubles.
+    """
+    if not matrice:
+        return {}
+    gauche = copier_matrice(matrice)
+    droite = matrice_identite(len(matrice))
+    rang = 0
+    for colonne in range(len(gauche[0])):
+        pivot = next((i for i in range(rang, len(gauche)) if gauche[i][colonne] != 0), None)
+        if pivot is None:
+            continue
+        gauche[rang], gauche[pivot] = gauche[pivot], gauche[rang]
+        droite[rang], droite[pivot] = droite[pivot], droite[rang]
+        _normaliser_ligne(gauche, droite, rang, gauche[rang][colonne])
+        _annuler_colonne(gauche, droite, rang, colonne)
+        rang += 1
+
+    combinaisons = {}
+    for ligne, combinaison in zip(gauche[:rang], droite[:rang]):
+        non_nuls = [j for j, valeur in enumerate(ligne) if valeur != 0]
+        if len(non_nuls) == 1:            # pivot normalisé à 1 : la ligne vaut e_j
+            combinaisons[non_nuls[0]] = combinaison
+    return combinaisons
+
+
+def _normaliser_ligne(gauche, droite, ligne, pivot):
+    """Divise la ligne (des deux côtés) par son pivot pour qu'il vaille 1."""
+    gauche[ligne] = [division(x, pivot) for x in gauche[ligne]]
+    droite[ligne] = [division(x, pivot) for x in droite[ligne]]
+
+
+def _annuler_colonne(gauche, droite, ligne_pivot, colonne):
+    """Annule la colonne dans toutes les autres lignes (au-dessus et en dessous)."""
+    for i in range(len(gauche)):
+        facteur = gauche[i][colonne]
+        if i == ligne_pivot or facteur == 0:
+            continue
+        gauche[i] = [addition(a, multiplication(facteur, b))
+                     for a, b in zip(gauche[i], gauche[ligne_pivot])]
+        droite[i] = [addition(a, multiplication(facteur, b))
+                     for a, b in zip(droite[i], droite[ligne_pivot])]

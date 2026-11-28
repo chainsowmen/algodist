@@ -1,7 +1,7 @@
 """
 Tests propres au codage LRC (lrc.py).
 
-Lancer depuis la racine du projet :  python -m unittest discover -s tests -v
+Lancer depuis la racine du projet :  python -m pytest
 """
 
 import hashlib

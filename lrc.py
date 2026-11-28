@@ -96,6 +96,16 @@ class LRC(Codage):
             return f"P{index - self.k + 1}"
         return f"Q{index - self.k - self.l + 1}"
 
+    def tolerance(self):
+        """Toute combinaison de r + 1 pannes est récupérable (vérifié par le constructeur)."""
+        return self.r + 1
+
+    def parametres(self):
+        return {"k": self.k, "l": self.l, "r": self.r}
+
+    def nom_complet(self):
+        return f"LRC({self.k}, {self.l}, {self.r})"
+
     def _choisir_coefficients(self):
         """
         Coefficient c_i de chaque donnée dans les parités globales.
@@ -252,6 +262,22 @@ class LRC(Codage):
                 autres = [i for i in self.membres_groupe(groupe) if i != index]
                 reconstruits[index] = xor_morceaux([morceaux_disponibles[i] for i in autres])
         return reconstruits
+
+    def decoder_partiel(self, morceaux_disponibles):
+        """
+        Mode dégradé : on répare d'abord par XOR chaque donnée seule perdue
+        dans son groupe (aucune multiplication), puis on confie le reste au
+        décodage partiel commun, qui cherche les sous-systèmes résolubles
+        (par exemple avec les parités globales).
+        """
+        morceaux = dict(morceaux_disponibles)
+        for index in range(self.k):
+            if index in morceaux:
+                continue
+            autres = [i for i in self.membres_groupe(self.groupe_de(index)) if i != index]
+            if all(i in morceaux for i in autres):
+                morceaux[index] = xor_morceaux([morceaux[i] for i in autres])
+        return super().decoder_partiel(morceaux)
 
     def decoder_donnees(self, morceaux_disponibles):
         """

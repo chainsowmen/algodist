@@ -96,6 +96,16 @@ class ReedSolomon(Codage):
 
         return matrice
 
+    def tolerance(self):
+        """Code MDS : n'importe quels k morceaux suffisent, donc m pannes quelconques."""
+        return self.m
+
+    def parametres(self):
+        return {"k": self.k, "m": self.m}
+
+    def nom_complet(self):
+        return f"Reed-Solomon RS({self.k}, {self.m})"
+
     @staticmethod
     def _echanger_colonnes(matrice, col_a, col_b):
         for ligne in matrice:

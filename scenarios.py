@@ -84,7 +84,9 @@ def empreinte_morceau(noeud, nom_morceau):
 # Outils : API du central
 # ----------------------------------------------------------------------
 def etat_noeuds():
-    return requests.get(f"{URL_CENTRAL}/etat", timeout=10).json()["noeuds"]
+    """{nom du nœud: "vivant" ou "mort"}."""
+    noeuds = requests.get(f"{URL_CENTRAL}/etat", timeout=10).json()["noeuds"]
+    return {n["nom"]: "vivant" if n["vivant"] else "mort" for n in noeuds}
 
 
 def attendre_noeuds_vivants(noeuds, delai_max=30):
@@ -102,19 +104,21 @@ def attendre_noeuds_vivants(noeuds, delai_max=30):
 
 
 def ecrire_fichier(nom, contenu):
-    reponse = requests.post(f"{URL_CENTRAL}/fichier/{nom}", data=contenu, timeout=30)
+    """Envoie le fichier en RS et renvoie son identifiant."""
+    reponse = requests.post(f"{URL_CENTRAL}/fichier", params={"algo": "rs", "nom": nom},
+                            data=contenu, timeout=30)
     reponse.raise_for_status()
-    return reponse.json()
+    return reponse.json()["id"]
 
 
-def lire_fichier(nom):
-    """Renvoie (code HTTP, contenu ou message d'erreur, durée en secondes)."""
+def lire_fichier(id_fichier):
+    """Renvoie (réponse JSON du central, contenu restitué, durée en secondes)."""
     debut = time.perf_counter()
-    reponse = requests.get(f"{URL_CENTRAL}/fichier/{nom}", timeout=30)
-    duree = time.perf_counter() - debut
-    if reponse.status_code == 200:
-        return 200, reponse.content, duree
-    return reponse.status_code, reponse.json().get("erreur", ""), duree
+    resultat = requests.get(f"{URL_CENTRAL}/fichier/{id_fichier}", timeout=30).json()
+    contenu = b""
+    if "fichier" in resultat.get("liens", {}):
+        contenu = requests.get(URL_CENTRAL + resultat["liens"]["fichier"], timeout=30).content
+    return resultat, contenu, time.perf_counter() - debut
 
 
 def reparer():
@@ -137,9 +141,9 @@ def verifier(condition, message):
     print(f"    OK : {message}")
 
 
-def lecture_identique(nom, contenu_attendu):
-    code, contenu, duree = lire_fichier(nom)
-    verifier(code == 200, f"lecture de '{nom}' acceptée (HTTP {code}, {duree:.2f} s)")
+def lecture_identique(id_fichier, contenu_attendu):
+    resultat, contenu, duree = lire_fichier(id_fichier)
+    verifier(resultat["statut"] == "intact", f"lecture intacte ({duree:.2f} s)")
     verifier(sha256(contenu) == sha256(contenu_attendu), "SHA-256 identique à l'original")
 
 
@@ -149,49 +153,57 @@ def lecture_identique(nom, contenu_attendu):
 # Un fichier de taille non multiple de 6 : le padding est donc testé.
 CONTENU_TEST = os.urandom(60_001)
 NOM_TEST = "fichier_test.bin"
+ID_TEST = None                        # donné par le central à l'écriture (test 1)
 
 
 def test_1_ecriture_lecture():
-    ecrire_fichier(NOM_TEST, CONTENU_TEST)
-    print(f"    fichier de {len(CONTENU_TEST)} octets écrit")
-    lecture_identique(NOM_TEST, CONTENU_TEST)
+    global ID_TEST
+    ID_TEST = ecrire_fichier(NOM_TEST, CONTENU_TEST)
+    print(f"    fichier de {len(CONTENU_TEST)} octets écrit (id {ID_TEST})")
+    lecture_identique(ID_TEST, CONTENU_TEST)
 
 
 def test_2_pannes_tolerees():
     for pannes in (["noeud1"], ["noeud1", "noeud3", "noeud5", "noeud8"]):
         arreter_noeuds(pannes)
         try:
-            lecture_identique(NOM_TEST, CONTENU_TEST)
+            lecture_identique(ID_TEST, CONTENU_TEST)
         finally:
             demarrer_noeuds(pannes)
 
 
 def test_3_trop_de_pannes():
+    """5 pannes > m = 4 : mode dégradé, D3, D5 et D6 survivent (la moitié du fichier)."""
     pannes = ["noeud1", "noeud2", "noeud4", "noeud7", "noeud9"]
     arreter_noeuds(pannes)
     try:
-        code, message, _ = lire_fichier(NOM_TEST)
-        verifier(code == 503, f"le central refuse proprement la lecture (HTTP {code})")
-        verifier("il en faut au moins 6" in message, f"message clair : « {message} »")
+        resultat, contenu, _ = lire_fichier(ID_TEST)
+        verifier(resultat["statut"] == "degrade", "le central passe en mode dégradé sans planter")
+        verifier(resultat["morceaux_perdus"] == ["D1", "D2", "D4"], "D1, D2 et D4 sont annoncés perdus")
+        taille = len(CONTENU_TEST)
+        survivants = [(debut, min(fin, taille)) for debut, fin in
+                      ((2 * 10_001, 3 * 10_001), (4 * 10_001, 6 * 10_001))]
+        verifier(all(contenu[a:b] == CONTENU_TEST[a:b] for a, b in survivants),
+                 "les octets de D3, D5 et D6 sont exacts")
     finally:
         demarrer_noeuds(pannes)
 
 
 def test_4_reparation():
     noeud = "noeud3"
-    morceau = f"{NOM_TEST}.morceau2"          # noeud3 porte le morceau d'index 2
+    morceau = f"{ID_TEST}.morceau2"           # noeud3 porte le morceau d'index 2
     empreinte_avant = empreinte_morceau(noeud, morceau)
 
     vider_noeud(noeud)
     verifier(morceau not in morceaux_du_noeud(noeud), f"{noeud} a perdu son morceau")
 
     rapport, duree = reparer()
-    verifier(noeud in rapport["fichiers"][NOM_TEST]["repares"],
+    verifier(noeud in rapport["fichiers"][ID_TEST]["repares"],
              f"/reparer a reconstruit le morceau sur {noeud} ({duree:.2f} s)")
     verifier(morceau in morceaux_du_noeud(noeud), "le morceau est de retour sur le disque")
     verifier(empreinte_morceau(noeud, morceau) == empreinte_avant,
              "le morceau reconstruit est identique à l'original")
-    lecture_identique(NOM_TEST, CONTENU_TEST)
+    lecture_identique(ID_TEST, CONTENU_TEST)
 
 
 def un_essai_aleatoire(numero, resultats):
@@ -206,11 +218,11 @@ def un_essai_aleatoire(numero, resultats):
     pannes = random.sample(NOEUDS, nb_pannes)
     arreter_noeuds(pannes)
     try:
-        code, contenu, duree_lecture = lire_fichier(NOM_TEST)
+        resultat, contenu, duree_lecture = lire_fichier(ID_TEST)
     finally:
         demarrer_noeuds(pannes)
 
-    reussi = code == 200 and sha256(contenu) == sha256(CONTENU_TEST)
+    reussi = resultat["statut"] == "intact" and sha256(contenu) == sha256(CONTENU_TEST)
     attendu = nb_pannes <= M
     print(f"    essai {numero:2d} : {nb_pannes} panne(s) -> "
           f"{'lecture OK' if reussi else 'échec'} en {duree_lecture:.2f} s")
@@ -223,7 +235,7 @@ def un_essai_aleatoire(numero, resultats):
             vider_noeud(noeud)
         rapport, duree_reparation = reparer()
         # On ne compte que notre fichier : d'autres fichiers peuvent exister.
-        nb_repares = len(rapport["fichiers"][NOM_TEST]["repares"])
+        nb_repares = len(rapport["fichiers"][ID_TEST]["repares"])
         if nb_repares != nb_pannes:
             raise AssertionError(f"essai {numero} : {nb_repares} morceaux réparés "
                                  f"au lieu de {nb_pannes}")
@@ -353,7 +365,7 @@ def tracer_graphiques(resultats):
 TESTS = [
     ("Test 1 : écriture puis relecture", test_1_ecriture_lecture),
     ("Test 2 : 1 puis 4 pannes tolérées", test_2_pannes_tolerees),
-    ("Test 3 : 5 pannes -> échec propre", test_3_trop_de_pannes),
+    ("Test 3 : 5 pannes -> mode dégradé", test_3_trop_de_pannes),
     ("Test 4 : nœud vidé puis réparé", test_4_reparation),
     (f"Test 5 : {NB_ESSAIS} essais avec pannes aléatoires", test_5_pannes_aleatoires),
 ]

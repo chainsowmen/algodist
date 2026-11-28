@@ -2,7 +2,7 @@
 Tests unitaires du prototype Reed-Solomon (corps, matrices, RS, central local).
 
 Lancer tous les tests depuis la racine du projet :
-    python -m unittest discover -s tests -v
+    python -m pytest
 """
 
 import itertools

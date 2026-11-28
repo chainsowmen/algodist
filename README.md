@@ -1,558 +1,623 @@
-# Prototype de stockage distribué : Reed-Solomon et LRC
+# Stockage distribué tolérant aux pannes : Reed-Solomon et LRC
 
-Projet d'algorithmique distribuée : un coordinateur (nœud central) répartit
-chaque fichier sur N = k + m nœuds de stockage. Le fichier reste lisible
-tant qu'au plus **m** nœuds sont en panne.
+## Sommaire
 
-Le projet compare deux codes correcteurs sur les mêmes 10 nœuds :
-**Reed-Solomon RS(6, 4)** et **LRC(6, 2, 2)** (codes à reconstruction
-locale, comme dans Azure). Le choix se fait fichier par fichier depuis le
-site, et des métriques permettent de les comparer. Voir la partie
-[Codage LRC et comparaison](#codage-lrc-et-comparaison-avec-reed-solomon)
-à la fin de ce document.
-
-Tout est simulé dans un seul programme Python (pas de réseau). Seule la
-bibliothèque standard est utilisée pour les maths ; matplotlib sert
-uniquement au graphique.
-
-## L'algorithme en bref
-
-1. **Découpage** : le fichier est coupé en k morceaux de même taille
-   (avec des zéros à la fin si besoin : le *padding*). La taille réelle est
-   mémorisée pour retirer ce padding à la lecture.
-2. **Encodage** : on multiplie le vecteur des k morceaux par une
-   *matrice de distribution* F de taille (k+m) × k. Les k premières lignes
-   de F sont l'identité, donc les k premiers morceaux codés sont les données
-   elles-mêmes (code *systématique*) ; les m suivants sont des parités.
-3. **Stockage** : le morceau i est envoyé sur le nœud i.
-4. **Décodage** : avec n'importe quels k morceaux survivants, on prend les
-   k lignes correspondantes de F, on inverse cette sous-matrice (Gauss-Jordan)
-   et on retrouve les données : `D = A'^-1 × C'`.
-5. **Réparation** : un nœud remplacé récupère son morceau en décodant les
-   données, puis en réappliquant sa ligne de F.
-6. **Mise à jour** : si le morceau de données j change, chaque parité est
-   corrigée sans tout réencoder : `P_i' = P_i + F[k+i][j] × (D_j' − D_j)`.
-
-### Pourquoi GF(2^8) ?
-
-Les calculs se font dans le corps de Galois à 256 éléments : un élément =
-un octet. L'addition est un XOR, la multiplication utilise des tables de
-logarithmes (`gflog` / `gfilog`) construites avec le polynôme primitif
-`0x11D`. Toutes les opérations restent dans [0, 255] et chaque élément non
-nul a un inverse, ce qui permet de résoudre des systèmes linéaires.
-
-### Pourquoi la matrice de Plank & Ding (2003) ?
-
-Le tutoriel d'origine (Plank, CS-96-332) proposait une matrice dont
-certaines sous-matrices k × k ne sont pas inversibles : certaines
-combinaisons de pannes étaient irrécupérables. La correction (Plank & Ding,
-CS-03-504) part d'une matrice de Vandermonde `V[i][j] = i^j` — dont toute
-sous-matrice k × k est inversible — puis applique des **opérations sur les
-colonnes** pour que le haut devienne l'identité. Les opérations sur les
-colonnes conservent l'inversibilité de toutes les sous-matrices, donc le
-code tolère vraiment *n'importe quelles* m pannes. Le test
-`test_toute_sous_matrice_inversible` le vérifie exhaustivement.
-
-## Organisation des fichiers
-
-| Fichier           | Rôle |
-|-------------------|------|
-| `corps_galois.py` | Arithmétique GF(2^8) : addition, multiplication, division, inverse |
-| `matrice.py`      | Produit matrice × vecteur, inversion par Gauss-Jordan |
-| `codage.py`       | Classe de base `Codage` (interface commune), `fabrique_codage("rs" / "lrc")` |
-| `reed_solomon.py` | Classe `ReedSolomon(k, m)` : matrice de distribution, `encoder`, `decoder` |
-| `lrc.py`          | Classe `LRC(k, l, r)` : parités locales (XOR) et globales, réparation locale |
-| `noeud.py`        | Classe `Noeud` : stocke des morceaux, peut tomber en panne |
-| `central.py`      | Classe `Central` : écriture, lecture, réparation, mise à jour delta |
-| `simulation.py`   | Scénarios commentés + Monte Carlo + graphique |
-| `tests/`          | Tests unitaires (`unittest`) : RS, LRC, interface commune, métriques |
-| `benchmark.py`    | Benchmark RS / LRC (1 Ko, 1 Mo, 10 Mo) + Monte Carlo -> `resultats.csv`, `benchmark_*.png` |
-| `noeud/`          | Version Docker : nœud de stockage HTTP (`noeud.py`, `Dockerfile`) |
-| `central/`        | Version Docker : coordinateur HTTP (`central.py`), interface web (`interface.html`, `comparaison.html`), métriques (`metriques.py`), journal des requêtes, pilotage Docker |
-| `docker-compose.yml` | Version Docker : 1 central + 10 nœuds, un volume par nœud |
-| `scenarios.py`    | Version Docker : 5 scénarios de pannes + graphiques |
-
-## Lancer le code
-
-Python 3.8 ou plus récent ; matplotlib pour le graphique
-(`pip install matplotlib`).
-
-```bash
-python -m unittest discover -s tests -v   # 53 tests unitaires (RS + LRC)
-python simulation.py     # scénarios + graphique taux_reussite.png
-```
-
-Une panne simule la perte du disque : les morceaux du nœud sont effacés,
-la réparation doit donc vraiment les recalculer.
-
-## Exemple de sortie (`python simulation.py`)
-
-```
-======================================================================
-Scénario 1 : écriture puis pannes tolérées (k=4, m=2)
-======================================================================
-  SHA-256 d'origine : e81d1e3c29bf4d1f...
-[Central] Écriture de 'rapport.txt' (341 octets) : 4 morceaux de données + 2 de parité, 86 octets chacun
-[Central] Nœud 0 en panne !
-[Central] Lecture de 'rapport.txt' : morceaux absents [0]
-[Central] Morceaux de données [0] reconstruits par décodage
-  SHA-256 relu : e81d1e3c29bf4d1f... -> IDENTIQUE
-[Central] Nœud 2 en panne !
-[Central] Lecture de 'rapport.txt' : morceaux absents [0, 2]
-[Central] Morceaux de données [0, 2] reconstruits par décodage
-  SHA-256 relu : e81d1e3c29bf4d1f... -> IDENTIQUE
-[Central] Nœud 0 remplacé, reconstruction de ses morceaux...
-[Central]   'rapport.txt' : morceau 0 reconstruit à partir des morceaux [1, 3, 4, 5]
-[Central] Nœud 2 remplacé, reconstruction de ses morceaux...
-[Central]   'rapport.txt' : morceau 2 reconstruit à partir des morceaux [0, 1, 3, 4]
-  Morceaux reconstruits identiques aux originaux : OK
-[Central] Lecture de 'rapport.txt' directe (aucun décodage nécessaire)
-  SHA-256 relu : e81d1e3c29bf4d1f... -> IDENTIQUE
-
-======================================================================
-Scénario 2 : 3 pannes (au-delà de la tolérance m=2)
-======================================================================
-[Central] Écriture de 'rapport.txt' (341 octets) : 4 morceaux de données + 2 de parité, 86 octets chacun
-[Central] Nœud 0 en panne !
-[Central] Nœud 4 en panne !
-[Central] Nœud 5 en panne !
-[Central] Lecture de 'rapport.txt' : morceaux absents [0, 4, 5]
-[Central] ÉCHEC de lecture de 'rapport.txt' : Seulement 3 morceau(x) disponible(s), il en faut au moins 4
-  Échec propre, exception attrapée : ErreurLecture(Seulement 3 morceau(x) disponible(s), il en faut au moins 4)
-
-======================================================================
-Scénario 3 : mise à jour d'un morceau avec la formule delta
-======================================================================
-[Central] Écriture de 'rapport.txt' (341 octets) : 4 morceaux de données + 2 de parité, 86 octets chacun
-[Central] Mise à jour de 'rapport.txt', morceau 1 (formule delta)
-[Central]   Parité du nœud 4 mise à jour
-[Central]   Parité du nœud 5 mise à jour
-  Parités delta == parités d'un réencodage complet : OK
-[Central] Nœud 1 en panne !
-[Central] Nœud 2 en panne !
-[Central] Lecture de 'rapport.txt' : morceaux absents [1, 2]
-[Central] Morceaux de données [1, 2] reconstruits par décodage
-  SHA-256 relu : a11758d4f2b4e2f3... -> IDENTIQUE
-
-======================================================================
-Scénario 4 : Monte Carlo (1000 essais, pannes aléatoires)
-======================================================================
-  Pannes | Essais | Réussites |    Taux
-  ---------------------------------------
-       0 |    136 |       136 |  100.0%
-       1 |    156 |       156 |  100.0%
-       2 |    134 |       134 |  100.0%
-       3 |    153 |         0 |    0.0%
-       4 |    139 |         0 |    0.0%
-       5 |    128 |         0 |    0.0%
-       6 |    154 |         0 |    0.0%
-  Graphique enregistré dans taux_reussite.png
-
-Simulation terminée.
-```
-
-Le résultat du Monte Carlo illustre la propriété **MDS** (*Maximum Distance
-Separable*) : 100 % de réussite jusqu'à m pannes, 0 % au-delà, quels que
-soient les nœuds touchés. Avec la matrice incorrecte de 1996, pour
-certains paramètres (k, m), des combinaisons de pannes pourtant ≤ m
-deviennent irrécupérables.
-
-![Taux de réussite](taux_reussite.png)
-
-## Limites du prototype
-
-- Version locale : pas de réseau ni de concurrence (voir la version Docker ci-dessous).
-- La mise à jour exige que le nœud de données concerné soit vivant.
-- Les performances ne sont pas visées : les calculs se font octet par
-  octet en Python pur, pour rester lisibles.
+1. [Présentation et architecture](#1-présentation-et-architecture)
+2. [Rappels théoriques](#2-rappels-théoriques)
+3. [Installation et lancement](#3-installation-et-lancement)
+4. [Utilisation du site et de l'API](#4-utilisation-du-site-et-de-lapi)
+5. [Métadonnées](#5-métadonnées)
+6. [Mode dégradé](#6-mode-dégradé)
+7. [Scénario de démonstration](#7-scénario-de-démonstration)
+8. [Benchmark et tests](#8-benchmark-et-tests)
+9. [Résultats et discussion RS / LRC](#9-résultats-et-discussion-rs--lrc)
+10. [Limites et améliorations possibles](#10-limites-et-améliorations-possibles)
+11. [Références](#11-références)
 
 ---
 
-# Simulation distribuée avec Docker
+## 1. Présentation et architecture
 
-La même logique Reed-Solomon (`corps_galois.py`, `matrice.py`,
-`reed_solomon.py`, réutilisés tels quels) tourne cette fois sur
-**11 conteneurs** qui communiquent en HTTP : un central et 10 nœuds de
-stockage, avec **k = 6** morceaux de données et **m = 4** parités. Le
-système tolère donc **4 pannes** quelconques. Chaque fichier peut aussi être
-codé en **LRC(6, 2, 2)** : voir [la dernière partie](#codage-lrc-et-comparaison-avec-reed-solomon).
+Un **central** découpe chaque fichier en **k = 6** morceaux de données, calcule
+**4** morceaux de redondance, et range les **10** morceaux sur **10 nœuds**
+de stockage (un morceau par nœud). Tant qu'assez de nœuds répondent, le
+fichier se relit à l'identique ; au-delà, le central passe en **mode
+dégradé** et rend tout ce qui est encore récupérable.
 
-## Architecture
+Deux codes correcteurs sont comparés, au choix pour chaque fichier, avec
+le même budget disque (10 morceaux pour 6 de données, surcoût ×1,67) :
+
+| Nœud      | noeud1..3       | noeud4..6       | noeud7 | noeud8 | noeud9 | noeud10 |
+|-----------|-----------------|-----------------|--------|--------|--------|---------|
+| RS(6, 4)  | D1 D2 D3        | D4 D5 D6        | P1     | P2     | P3     | P4      |
+| LRC(6,2,2)| D1 D2 D3 (G1)   | D4 D5 D6 (G2)   | P1 = XOR G1 | P2 = XOR G2 | Q1 | Q2 |
+
+Tout tourne dans **11 conteneurs Docker** qui se parlent en HTTP (Flask,
+requests) :
 
 ```
-                 machine hôte
-   scenarios.py ──── HTTP localhost:8000 ────┐
-        │                                    │
-        │ docker stop / start / exec         ▼
-        │                        ┌────────────────────────┐
-        │                        │ central  (Flask :8000) │  volume meta_central
-        │                        │ découpe, encode,       │  -> /meta/metadonnees.json
-        │                        │ décode, répare         │     (taille d'origine)
-        │                        └───────────┬────────────┘
-        │              réseau Docker "reseau_stockage" (HTTP, timeout 1 s)
-        │    ┌──────────┬──────────┬─────────┴──┬────────────┬────────────┐
-        ▼    ▼          ▼          ▼            ▼            ▼            ▼
-     ┌──────────┐ ┌──────────┐       ┌──────────┐ ┌──────────┐       ┌───────────┐
-     │ noeud1   │ │ noeud2   │  ...  │ noeud6   │ │ noeud7   │  ...  │ noeud10   │
-     │ morceau0 │ │ morceau1 │       │ morceau5 │ │ morceau6 │       │ morceau9  │
-     │ (donnée) │ │ (donnée) │       │ (donnée) │ │ (parité) │       │ (parité)  │
-     └────┬─────┘ └────┬─────┘       └────┬─────┘ └────┬─────┘       └────┬──────┘
-     donnees_noeud1  donnees_noeud2  donnees_noeud6  donnees_noeud7  donnees_noeud10
-       (/data)         (/data)          (/data)         (/data)         (/data)
+                         machine hôte : navigateur, curl, scenarios.py
+                                        │ HTTP localhost:8000
+                                        ▼
+            ┌───────────────────────────────────────────────────────┐
+            │ central  (Flask :8000)                                │
+            │  découpe, encode (RS ou LRC), décode, mode dégradé,   │  volume meta_central (/meta)
+            │  réparation, métriques, site web                      │──  <id>.json   métadonnées
+            │                                                       │    metriques.json
+            └──────┬─────────────────────────────────────┬──────────┘    references/, restitutions/
+                   │ réseau Docker "reseau_stockage"     │ socket Docker
+                   │ (PUT/GET /morceau, timeout 1 s)     │ (docker stop / start)
+     ┌─────────┬───┴─────┬─────────┬─── ··· ───┬─────────┴─┬───────────┐
+     ▼         ▼         ▼         ▼           ▼           ▼           ▼
+ ┌───────┐ ┌───────┐ ┌───────┐ ┌───────┐   ┌───────┐   ┌───────┐   ┌────────┐
+ │noeud1 │ │noeud2 │ │noeud3 │ │noeud4 │···│noeud7 │···│noeud9 │   │noeud10 │
+ │  D1   │ │  D2   │ │  D3   │ │  D4   │   │  P1   │   │ P3/Q1 │   │ P4/Q2  │
+ └───────┘ └───────┘ └───────┘ └───────┘   └───────┘   └───────┘   └────────┘
+  /data       /data     /data     /data       /data       /data       /data
+ (un volume Docker par nœud : donnees_noeud1 .. donnees_noeud10)
 ```
 
-- **Nœud** (`noeud/noeud.py`) : simple casier à morceaux, sans aucune
-  connaissance de Reed-Solomon.
-  `PUT /morceau/<nom>`, `GET /morceau/<nom>` (404 si absent),
-  `GET /sante`, `GET /liste`.
-- **Central** (`central/central.py`, port 8000) :
-  - `POST /fichier/<nom>` : découpe en 6 (avec padding), encode en 10
-    morceaux, envoie le morceau *i* à `noeud{i+1}`, mémorise la taille
-    d'origine ;
-  - `GET /fichier/<nom>` : interroge les 10 nœuds en parallèle (timeout
-    1 s), ignore les nœuds morts, décode à partir de 6 morceaux, retire le
-    padding. S'il manque des morceaux : HTTP 503 avec un message clair ;
-  - `GET /etat` : nœuds vivants / morts ;
-  - `POST /reparer` : pour chaque fichier, recrée les morceaux absents des
-    nœuds *vivants* (`ReedSolomon.reconstruire_morceau`).
+- Un **nœud** (`noeud/noeud.py`) est un simple casier : `PUT /morceau/<nom>`,
+  `GET /morceau/<nom>`, `GET /sante`, `GET /liste`. Il ne sait rien du codage.
+- Le **central** (`central/`) ne stocke aucun morceau, seulement les
+  métadonnées. Il lit **le moins possible** : d'abord le plan de lecture du
+  code, et tout le reste seulement en mode dégradé.
 
-Le central journalise tout : `docker logs -f central` affiche par exemple
-`[Central] noeud4 ne répond pas` ou
-`[Central] 'fichier_test.bin' : morceau 2 reconstruit sur noeud3`.
+### Organisation des fichiers
 
-## Lancer
-
-Prérequis : Docker avec Docker Compose, et sur la machine hôte
-`pip install requests matplotlib`.
-
-```bash
-docker compose up --build -d     # construit et démarre les 11 conteneurs
-docker compose ps                # vérifier que tout est "running"
-python scenarios.py              # exécute les 5 scénarios
-docker compose down -v           # tout arrêter et supprimer les volumes
-```
-
-Essayer l'API à la main :
-
-```bash
-curl -X POST --data-binary @README.md localhost:8000/fichier/readme.md
-curl localhost:8000/etat
-docker stop noeud2 noeud7
-curl localhost:8000/fichier/readme.md -o relu.md
-docker start noeud2 noeud7
-curl -X POST localhost:8000/reparer
-```
-
-> **Windows avec Docker dans WSL** : lancer les commandes depuis WSL
-> (`cd /mnt/c/.../stockage_reed_solomon`), ou garder `python` sous Windows
-> en indiquant la commande docker :
-> `$env:COMMANDE_DOCKER = "wsl -d kali-linux docker"; python scenarios.py`.
-
-## Interface web : piloter la simulation à la main
-
-Une fois les conteneurs lancés, ouvrir **http://localhost:8000** dans le
-navigateur du PC. La page (`central/interface.html`, servie par le central)
-permet de :
-
-1. **voir les 10 nœuds** (en ligne / en panne, rôle, nombre de morceaux) et
-   les **mettre en panne** ou les **redémarrer** un par un (vrai
-   `docker stop` / `docker start`), ou **vider leur disque** ;
-2. **choisir l'algorithme** (Reed-Solomon ou LRC) puis **un fichier** sur le
-   PC, et l'envoyer au central (5 Mo max) ;
-3. voir la **liste des fichiers stockés** ;
-4. **récupérer** un fichier et l'**afficher** (image, texte, PDF, audio,
-   vidéo, sinon vidage hexadécimal), avec le nombre de morceaux reçus, les
-   nœuds morts, les morceaux reconstruits par décodage et la vérification
-   SHA-256 par rapport au fichier envoyé ;
-5. suivre **en direct chaque requête HTTP envoyée aux nœuds** (`PUT` /
-   `GET`, nœud, résultat `200` / `404 absent` / `ne répond pas`, octets,
-   durée), regroupées par action ;
-6. lancer la **réparation** des morceaux manquants.
-
-Exemple à essayer : envoyer une image, mettre 4 nœuds en panne, la
-récupérer (elle s'affiche grâce aux parités), en mettre un 5ᵉ en panne
-(échec propre), redémarrer les nœuds, vider un disque, puis « Réparer ».
-
-Pour piloter Docker, le central a accès au socket Docker de la machine
-(`/var/run/docker.sock`, monté dans `docker-compose.yml`). C'est pratique
-pour une simulation sur sa propre machine, mais cela donne au conteneur un
-contrôle total sur Docker : à ne pas reproduire sur un vrai serveur. Les
-actions sont de toute façon limitées aux conteneurs `noeud1`…`noeud10`.
-
-Routes ajoutées pour l'interface : `GET /noeuds`, `POST /noeuds/<nom>/panne`,
-`POST /noeuds/<nom>/demarrer`, `POST /noeuds/<nom>/vider`, `GET /fichiers`,
-`GET /journal?apres=<n>`.
-
-> **Docker dans WSL** : WSL s'éteint quand aucun terminal WSL n'est
-> ouvert, et Docker s'arrête avec lui (la page ne répond plus). Garder un
-> terminal WSL ouvert pendant la simulation ; grâce à
-> `restart: unless-stopped`, les conteneurs repartent tout seuls dès que
-> WSL redémarre.
-
-## Les scénarios (`scenarios.py`)
-
-| Test | Ce qui est fait | Attendu |
-|------|-----------------|---------|
-| 1 | écrire 60 001 octets aléatoires puis relire | SHA-256 identique |
-| 2 | `docker stop` 1 nœud, puis 4 nœuds | lecture OK, SHA-256 identique |
-| 3 | `docker stop` 5 nœuds | HTTP 503 « il en faut au moins 6 » |
-| 4 | vider `/data` de noeud3 (`docker exec`), puis `/reparer` | morceau revenu, octet pour octet identique |
-| 5 | 50 essais, 0 à 6 pannes au hasard | 100 % si ≤ 4 pannes, 0 % au-delà ; temps mesurés |
-
-Dans le test 5, quand la panne est récupérable (≤ 4 nœuds), les nœuds
-redémarrent avec un disque vide et on mesure le temps de `/reparer`.
-Au-delà de 4, on considère une panne temporaire (les disques reviennent
-intacts), sinon le fichier serait perdu pour les essais suivants. Tous les
-nœuds sont redémarrés à la fin, même si un test échoue.
-
-Graphiques produits : `resultats_taux_reussite.png` et `resultats_temps.png`.
-
-![Taux de réussite (Docker)](resultats_taux_reussite.png)
-![Temps de lecture et de réparation](resultats_temps.png)
+| Fichier | Rôle |
+|---------|------|
+| `corps_galois.py` | Arithmétique dans GF(2^8) (tables de logarithmes) |
+| `matrice.py` | Produit, inversion (Gauss-Jordan), rang, sous-systèmes résolubles |
+| `codage.py` | Classe de base `Codage` (interface commune), `fabrique_codage("rs" / "lrc")` |
+| `reed_solomon.py` | `ReedSolomon(k, m)`, matrice de Plank & Ding |
+| `lrc.py` | `LRC(k, l, r)`, parités locales (XOR) et globales (Huang et al.) |
+| `decoupage.py` | Découpage contigu (fichiers) ou en lignes entrelacées (images) |
+| `images.py` | Pillow : pixels bruts, interpolation des lignes perdues, PSNR |
+| `central/central.py` | API Flask du central |
+| `central/metadonnees.py` | Un JSON par fichier, écrit avant tout envoi |
+| `central/restitution.py` | Reconstitution du fichier : intact, dégradé ou perdu |
+| `central/metriques.py` | Une mesure par opération dans `metriques.json` |
+| `central/interface.html`, `comparaison.html` | Le site web |
+| `central/pilote_docker.py`, `journal_requetes.py` | Pannes via Docker, journal des requêtes |
+| `noeud/` | Nœud de stockage HTTP |
+| `benchmark.py` | Benchmark RS / LRC → `resultats.csv`, `benchmark_*.png` |
+| `scenarios.py` | Scénarios de pannes sur les vrais conteneurs |
+| `tests/` | Tests pytest |
+| `central.py`, `noeud.py`, `simulation.py` (racine) | Premier prototype local en mémoire, RS(4, 2), conservé |
 
 ---
 
-# Codage LRC et comparaison avec Reed-Solomon
+## 2. Rappels théoriques
 
-## Pourquoi LRC ?
+### GF(2^8)
 
-RS(6, 4) tolère n'importe quelles 4 pannes, mais il a un défaut : pour
-recréer **un seul** morceau perdu, il faut en lire **6**, c'est-à-dire
-transférer l'équivalent du fichier entier. Or, dans un vrai centre de
-données, l'immense majorité des pannes ne touche qu'un seul disque à la
-fois : c'est donc la réparation d'une panne qui coûte le plus de trafic
-réseau.
+Tous les calculs se font dans le **corps de Galois à 256 éléments** : un
+élément = un octet, donc n'importe quel fichier se code octet par octet
+sans jamais déborder de [0, 255].
 
-Les codes **LRC** (*Local Reconstruction Codes*, Huang et al., « Erasure
-Coding in Windows Azure Storage », USENIX ATC 2012) ajoutent des parités
-**locales** pour que ce cas courant soit bon marché.
+- **Addition = XOR** (pas de retenue). Soustraire est la même chose qu'additionner.
+- **Multiplication** : un octet est vu comme un polynôme à coefficients
+  dans {0, 1}, et on multiplie modulo le polynôme primitif
+  `x^8 + x^4 + x^3 + x^2 + 1` (0x11D). En pratique, on passe par des tables
+  de logarithmes : `a × b = 2^(log a + log b)`.
+- Tout élément non nul a un **inverse** : on peut donc résoudre des
+  systèmes linéaires (Gauss-Jordan), exactement comme avec des réels.
 
-## LRC(6, 2, 2) sur les 10 nœuds
+### Reed-Solomon RS(k, m)
 
-`k = 6` morceaux de données, `l = 2` groupes locaux, `r = 2` parités globales :
+On multiplie le vecteur des k morceaux de données par une **matrice
+génératrice** F de taille (k + m) × k. Si **toute** sous-matrice k × k de F
+est inversible (code *MDS*), alors n'importe quels k morceaux survivants
+suffisent : on garde leurs k lignes A', et `D = A'^-1 × C'`. RS(6, 4) tolère
+donc **n'importe quelles 4 pannes**.
 
-| Nœud    | noeud1..3     | noeud4..6     | noeud7 | noeud8 | noeud9 | noeud10 |
-|---------|---------------|---------------|--------|--------|--------|---------|
-| RS(6,4) | D1 D2 D3      | D4 D5 D6      | P1     | P2     | P3     | P4      |
-| LRC     | D1 D2 D3 (G1) | D4 D5 D6 (G2) | **P1** = D1⊕D2⊕D3 | **P2** = D4⊕D5⊕D6 | **Q1** | **Q2** |
+La matrice du tutoriel d'origine (Plank 1996) ne garantissait pas cette
+propriété. On utilise la correction de **Plank & Ding (2003)** : on part
+d'une matrice de Vandermonde `V[i][j] = i^j` (toute sous-matrice k × k est
+inversible) puis on fait des opérations sur les **colonnes** pour que le haut
+devienne l'identité, ce qui conserve l'inversibilité.
+
+Défaut : pour réparer **un seul** morceau perdu, il faut en lire **6**.
+
+### LRC(k, l, r) (Huang et al. 2012, Windows Azure Storage)
+
+Les k données sont réparties en **l groupes** ; chaque groupe a une parité
+**locale** (le XOR du groupe), et **r parités globales** couvrent tout :
 
 ```
-Q1 = a1·D1 + a2·D2 + a3·D3 + b1·D4 + b2·D5 + b3·D6        (dans GF(2^8))
+P1 = D1 ⊕ D2 ⊕ D3                 P2 = D4 ⊕ D5 ⊕ D6
+Q1 = a1·D1 + a2·D2 + a3·D3 + b1·D4 + b2·D5 + b3·D6          (dans GF(2^8))
 Q2 = a1²·D1 + a2²·D2 + a3²·D3 + b1²·D4 + b2²·D5 + b3²·D6
 ```
 
-- **1 panne dans un groupe** : le morceau perdu est le XOR des 3 autres
-  membres du groupe → **3 lectures** au lieu de 6, et aucune multiplication.
-- **Sinon** : on résout le système linéaire avec toutes les parités
-  survivantes (locales et globales). `plan_lecture` choisit k morceaux dont
-  les lignes de la matrice génératrice sont indépendantes (fonction
-  `rang_matrice`, ajoutée à `matrice.py`), puis on inverse comme pour RS.
-- **Si c'est impossible**, `ErreurDecodage` explique pourquoi, par exemple :
-  `LRC(6,2,2) : pannes irrécupérables (morceaux perdus : D1, D2, D3, P1). Les
-  morceaux restants ne donnent que 5 équation(s) indépendante(s) pour 6 inconnues`.
+- **1 panne dans un groupe** : XOR des 3 autres membres → **3 lectures au
+  lieu de 6**, sans aucune multiplication.
+- Sinon : on résout le système linéaire avec toutes les parités survivantes.
+- **Coefficients** (Huang et al.) : a ∈ {0x10, 0x20, 0x30} (4 bits faibles
+  nuls), b ∈ {0x01, 0x02, 0x03} (4 bits forts nuls). Une somme de `a` n'est
+  jamais égale à une somme de `b`, ce qui rend inversibles tous les systèmes
+  à 2 pannes par groupe. Résultat (vérifié sur les 1024 ensembles de pannes
+  possibles) : **toute combinaison de r + 1 = 3 pannes** est récupérable, et
+  180 des 210 combinaisons de 4 pannes (85,7 %). Le code est *maximalement
+  récupérable* : aucun LRC(6, 2, 2) ne peut faire mieux.
 
-### Choix des coefficients (le point délicat)
+### Code systématique
 
-On suit la construction de Huang et al. : les `a_i` (groupe 1) sont des
-octets dont les 4 bits de poids faible sont nuls (`0x10, 0x20, 0x30`), les
-`b_i` (groupe 2) des octets dont les 4 bits de poids fort sont nuls
-(`0x01, 0x02, 0x03`). Le cas le plus difficile est 2 pannes dans chaque
-groupe (ex. D1, D2, D4, D5) : après utilisation de P1 et P2, le
-déterminant du système vaut `(a1+a2)(b1+b2)(a1+a2+b1+b2)`. Une somme de
-`a` ne peut jamais être égale à une somme de `b` (les deux ensembles sont
-stables par XOR et ne se croisent qu'en 0), donc il n'est jamais nul.
+Dans les deux codes, les k premières lignes de la matrice génératrice sont
+l'identité : **les morceaux D1..D6 sont les données brutes**, sans
+transformation. Conséquences :
 
-Résultat, vérifié par les tests sur les **1024** ensembles de pannes
-possibles : le code est *maximalement récupérable*, c'est-à-dire que :
-- **toute** combinaison de 3 pannes est récupérable (le constructeur le vérifie) ;
-- **180 sur 210** combinaisons de 4 pannes (85,7 %) le sont. Les 30 autres
-  sont exactement celles qu'aucun LRC(6, 2, 2) ne peut récupérer (ex. un
-  groupe entier D1, D2, D3, P1) ;
-- aucune combinaison de 5 pannes ne l'est (5 inconnues de trop pour 4 parités).
+- une lecture sans panne ne coûte aucun calcul (on recolle D1..D6) ;
+- en mode dégradé, **chaque morceau de données survivant est directement
+  utilisable**, même quand on ne peut plus rien décoder. C'est ce qui rend
+  le mode dégradé possible.
 
-## Interface commune (`codage.py`)
+### Interface commune (`codage.py`)
 
-`ReedSolomon` et `LRC` héritent de `Codage`. Le central, le benchmark et
-les tests ne savent pas quel code ils utilisent :
+`ReedSolomon` et `LRC` héritent de `Codage` ; le central, le benchmark et les
+tests ne savent pas quel code ils utilisent.
 
 | Méthode | Rôle |
 |---------|------|
 | `encoder(donnees)` | k morceaux → n morceaux codés |
-| `plan_lecture(disponibles, voulus)` | quels morceaux lire, **au minimum**, pour obtenir `voulus` |
-| `decoder(morceaux)` | → `(données, nombre de morceaux lus)` |
-| `reconstruire_morceau(morceaux, index)` | → `(morceau, nombre de morceaux lus)` |
-| `surcout()` | n / k |
-| `est_recuperable(disponibles)` | vrai si les données peuvent être relues |
-| `fabrique_codage("rs" ou "lrc")` | RS(6, 4) ou LRC(6, 2, 2) |
+| `decoder(morceaux)` | → `(données, nombre de morceaux lus)` ; lève `ErreurDecodage` si impossible |
+| `decoder_partiel(morceaux)` | mode dégradé : `{index: données}` de tout ce qui est récupérable |
+| `reconstruire_morceau(morceaux, i)` | → `(morceau i, nombre de morceaux lus)` |
+| `plan_lecture(disponibles, voulus)` | quels morceaux lire **au minimum** |
+| `nom`, `surcout()`, `tolerance()`, `parametres()` | `"rs"`/`"lrc"`, n/k, 4 ou 3, `{"k": 6, ...}` |
+| `fabrique_codage("rs" / "lrc")` | RS(6, 4) ou LRC(6, 2, 2) |
 
-La logique de calcul de Reed-Solomon n'a pas changé. Seule différence
-visible : `decoder` et `reconstruire_morceau` renvoient maintenant aussi
-le nombre de morceaux lus (`donnees, nb_lus = rs.decoder(...)`).
+---
 
-`plan_lecture` est ce qui rend les mesures honnêtes : le central ne
-télécharge **que** les morceaux du plan. Avant, il demandait les 10
-morceaux à chaque lecture, ce qui aurait caché l'avantage de LRC.
+## 3. Installation et lancement
 
-## Lancer
+Prérequis : **Docker** avec Docker Compose. Pour les tests, le benchmark et
+`scenarios.py` (hors Docker) : **Python 3.10+**.
 
 ```bash
-docker compose up --build -d                 # 1 central + 10 nœuds
-python -m unittest discover -s tests -v      # 53 tests
-python benchmark.py                          # ~2 min ; --rapide : sans le fichier de 10 Mo
+# Démarrer le central et les 10 nœuds
+docker compose up --build -d
+docker compose ps                 # 11 conteneurs "running"
+
+# Ouvrir le site
+#   http://localhost:8000              stockage, pannes, lecture
+#   http://localhost:8000/comparaison  graphiques RS / LRC
+
+docker compose logs -f central    # journal du central
+docker compose down               # arrêter (les données restent dans les volumes)
+docker compose down -v            # arrêter ET effacer tous les fichiers stockés
 ```
 
-- Site : <http://localhost:8000> ; comparaison : <http://localhost:8000/comparaison>.
-- API : `POST /fichier/<nom>?algo=rs|lrc` (sans `algo` : `rs`, comme avant ;
-  les fichiers déjà stockés sans algorithme sont considérés comme RS),
-  `GET /metriques`, `DELETE /metriques`.
+Pour travailler hors Docker :
 
 ```bash
-curl -X POST --data-binary @README.md "localhost:8000/fichier/readme_lrc.md?algo=lrc"
-curl -i localhost:8000/fichier/readme_lrc.md -o relu.md     # en-têtes X-Algorithme, X-Morceaux-Lus...
+pip install flask==3.0.3 requests pillow matplotlib pytest
+python -m pytest                  # tous les tests
+python benchmark.py               # benchmark complet (5 à 10 min)
+python scenarios.py               # scénarios sur les vrais conteneurs (Docker lancé)
+```
+
+> Mise à jour depuis une ancienne version : les fichiers stockés avant
+> l'arrivée des métadonnées par fichier (`/meta/metadonnees.json`) ne sont
+> plus listés. `docker compose down -v` repart d'un stockage vide.
+
+---
+
+## 4. Utilisation du site et de l'API
+
+### Le site, pas à pas (http://localhost:8000)
+
+1. **Les nœuds** : une carte par nœud, **verte si vivant, rouge si en panne**,
+   avec le morceau que le nœud porte pour chaque fichier (« D1 · photo.png »,
+   en rouge s'il est absent du disque). Boutons **Mettre en panne** /
+   **Relancer** (vrai `docker stop` / `docker start`) et **Vider le disque**.
+2. **Stocker un fichier** : choisir l'algorithme (**Reed-Solomon** ou
+   **LRC**), puis le fichier (5 Mo au plus), puis « Envoyer au central ».
+3. **Fichiers stockés** : nom, algorithme, taille, type, paramètres,
+   dimensions de l'image, état complet / incomplet. Le bouton
+   **Métadonnées** déplie le JSON complet du fichier.
+4. **Lire** : le fichier est relu et affiché avec un badge **intact**,
+   **dégradé** ou **perdu**, le pourcentage récupéré, les morceaux et les
+   octets (ou lignes) perdus. Pour une **image dégradée**, l'original, la
+   version **brute** (lignes perdues en noir) et la version **interpolée**
+   sont affichés côte à côte.
+5. **Réparer les morceaux manquants** : recrée les morceaux absents sur les
+   nœuds vivants (réparation locale par XOR pour LRC quand c'est possible).
+6. À droite, **chaque requête HTTP** envoyée aux nœuds s'affiche en direct.
+7. La page **Comparaison** (lien en haut) trace avec Chart.js le surcoût,
+   les lectures pour réparer une panne, les octets transférés, les temps,
+   le taux de survie et le pourcentage moyen récupéré en mode dégradé.
+
+### L'API
+
+| Méthode et route | Rôle |
+|------------------|------|
+| `POST /fichier?algo=rs\|lrc` | envoie un fichier (champ de formulaire `fichier`, ou corps brut avec `&nom=...`) |
+| `GET /fichier/<id>` | relit le fichier ; réponse JSON (statut, pourcentage, pertes, liens) |
+| `GET /telecharger/<id>/<version>` | `fichier`, `brute`, `interpolee` ou `original` (`?telecharger=1` pour forcer le téléchargement) |
+| `GET /fichiers` | liste des fichiers (résumé des métadonnées) |
+| `GET /metadonnees/<id>` | métadonnées complètes |
+| `GET /etat` | nœuds vivants et morceau de chaque fichier sur chaque nœud |
+| `POST /noeud/<n>/panne` | `docker stop noeud<n>` |
+| `POST /noeud/<n>/relancer` | `docker start noeud<n>` |
+| `POST /noeud/<n>/vider` | efface le disque du nœud |
+| `POST /reparer` | recrée les morceaux manquants |
+| `GET /metriques` | mesures par algorithme + valeurs théoriques exactes |
+| `DELETE /metriques` | remet les mesures à zéro |
+
+```bash
+# Envoyer une image en LRC (l'identifiant est dans la réponse)
+curl -F "fichier=@photo.png" "localhost:8000/fichier?algo=lrc"
+# {"id": "3d59200d9f20", "complet": true, "decoupage": "lignes_entrelacees", ...}
+
+# Ou un fichier quelconque, en corps brut, en RS
+curl --data-binary @rapport.pdf "localhost:8000/fichier?algo=rs&nom=rapport.pdf"
+
+curl localhost:8000/metadonnees/3d59200d9f20
+curl localhost:8000/fichier/3d59200d9f20
+# {"statut": "intact", "pourcentage_recupere": 100.0, "morceaux_perdus": [],
+#  "liens": {"fichier": "/telecharger/3d59200d9f20/fichier", ...}, "morceaux_lus": 6, ...}
+curl -o relue.png localhost:8000/telecharger/3d59200d9f20/fichier
+
+curl -X POST localhost:8000/noeud/2/panne
+curl -X POST localhost:8000/noeud/2/relancer
+curl -X POST localhost:8000/reparer
 curl localhost:8000/metriques
 ```
 
-## Démo pas à pas (sur le site)
+---
 
-1. Ouvrir la page **Comparaison** et cliquer sur « Remettre les mesures à zéro ».
-2. Sur la page principale, envoyer la même image deux fois : une fois avec
-   **Reed-Solomon** (par ex. `photo_rs.jpg`) et une fois avec **LRC**
-   (`photo_lrc.jpg`). Les noms doivent être différents, sinon le second
-   envoi remplace le premier.
-3. **Réparation d'une panne** : « Vider le disque » de `noeud2`, puis
-   « Réparer les morceaux manquants ». Dans le journal en direct, le
-   fichier RS fait 6 `GET` et le fichier LRC seulement 3 (`noeud1`,
-   `noeud3`, `noeud7`).
-4. **Ce que RS tolère et pas LRC** : mettre en panne `noeud1`, `noeud2`,
-   `noeud3` et `noeud7` (tout le groupe 1). Le résumé affiche « fichiers
-   RS : lisible, fichiers LRC : illisible ». Récupérer les deux fichiers :
-   RS réussit, LRC échoue avec un message clair.
-5. **4 pannes réparties** : redémarrer `noeud3` et `noeud7`, mettre en
-   panne `noeud4` et `noeud5` (2 pannes par groupe). Les deux fichiers se
-   relisent.
-6. Tout redémarrer, « Réparer », puis ouvrir **Comparaison**.
+## 5. Métadonnées
 
-## Lire les métriques
+Pour chaque fichier, le central écrit `/meta/<id>.json` (volume
+`meta_central`) **avant d'envoyer le moindre morceau**, avec
+`"complet": false`. Si le central s'arrêtait en plein envoi, on saurait
+toujours quels morceaux existent et comment les relire. Le fichier ne passe
+à `"complet": true` qu'une fois **tous** les morceaux confirmés par leur
+nœud (après une réparation si un nœud était en panne à l'écriture). Le JSON
+est écrit dans un fichier temporaire puis renommé : jamais à moitié écrit.
 
-Chaque opération ajoute une ligne à `/meta/metriques.json` (volume
-`meta_central`) :
+Exemple réel (hashs raccourcis) :
+
+```json
+{
+  "id": "3d59200d9f20",
+  "nom": "photo.png",
+  "taille": 1802,
+  "sha256": "c13a…",
+  "type_mime": "image/png",
+  "algorithme": "lrc",
+  "parametres": {"k": 6, "l": 2, "r": 2},
+  "decoupage": "lignes_entrelacees",
+  "taille_donnees": 115200,
+  "sha256_donnees": "c519…",
+  "taille_morceau": 19440,
+  "padding": 1440,
+  "image": {"format": "PNG", "largeur": 240, "hauteur": 160,
+            "mode": "RGB", "octets_par_ligne": 720},
+  "morceaux": [
+    {"index": 0, "nom": "D1", "noeud": "noeud1", "sha256": "bd49…", "confirme": true},
+    {"index": 6, "nom": "P1", "noeud": "noeud7", "sha256": "e285…", "confirme": true},
+    "…"
+  ],
+  "date_ecriture": "2026-11-28T13:13:18",
+  "complet": true
+}
+```
 
 | Champ | Signification |
 |-------|---------------|
-| `operation` | `ecriture`, `lecture` ou `reparation` (une ligne par fichier réparé) |
-| `algo`, `fichier`, `taille` | algorithme, nom et taille d'origine du fichier |
-| `temps_encodage_ms`, `temps_decodage_ms` | temps de **calcul** du code seulement (pas le réseau) |
-| `morceaux_lus` | morceaux réellement téléchargés depuis les nœuds |
-| `octets_transferes` | octets des morceaux : envoyés (écriture), reçus (lecture), reçus + renvoyés (réparation). Les petites requêtes `/sante` et `/liste` ne sont pas comptées |
-| `nb_pannes` | nœuds morts + morceaux absents rencontrés pendant l'opération |
-| `morceaux_repares` | pour une réparation : nombre de morceaux recréés |
-| `succes` | réussite ou échec de l'opération |
+| `taille`, `sha256` | taille et hash du fichier envoyé |
+| `type_mime` | détecté par Pillow pour une image, sinon envoyé par le navigateur ou deviné par l'extension |
+| `algorithme`, `parametres` | `rs` avec `k, m` ou `lrc` avec `k, l, r` : le code est recréé à l'identique à la lecture |
+| `decoupage` | `contigu` (fichier ordinaire) ou `lignes_entrelacees` (image) |
+| `taille_donnees`, `sha256_donnees` | ce qui a vraiment été découpé : les pixels bruts pour une image, le fichier sinon |
+| `taille_morceau`, `padding` | taille d'un morceau et zéros ajoutés pour que les 6 morceaux soient égaux |
+| `image` | format d'origine, largeur, hauteur, mode (RGB, L, RGBA…), octets par ligne |
+| `morceaux` | **placement** (morceau → nœud), hash de chaque morceau, confirmation |
 
-`GET /metriques` renvoie :
-- `mesure` : pour chaque algorithme, le nombre d'opérations, le taux de
-  succès et la moyenne de chaque champ par type d'opération,
-  `lectures_reparation_1_panne` (moyenne sur les réparations d'**un seul**
-  morceau) et `survie_par_nb_pannes` (lectures réussies selon le nombre de pannes) ;
-- `theorique` : surcoût, tolérance garantie, lectures moyennes pour réparer
-  1 panne et taux de récupération exact, calculés en essayant toutes les
-  combinaisons de pannes ;
-- `dernieres` : les 20 dernières opérations.
+Le hash de chaque morceau sert à chaque lecture : un morceau corrompu sur
+un disque est **ignoré** comme s'il était perdu, au lieu de fausser tout le
+décodage (testé dans `test_morceau_corrompu_ignore_grace_au_hash`).
 
-La page **Comparaison** affiche tout cela en tableau et en graphiques
-(Chart.js, chargé depuis un CDN : sans Internet, seuls les tableaux
-s'affichent). Les moyennes d'octets et de temps dépendent de la taille des
-fichiers : pour comparer, envoyer **les mêmes fichiers** avec les deux
-algorithmes.
+### Pourquoi stocker les pixels bruts d'une image ?
 
-## Résultats du benchmark (`python benchmark.py`)
+Un PNG ou un JPEG est **compressé** : un seul octet perdu au milieu du flux
+rend souvent toute la suite de l'image illisible. Le central envoie donc
+les **pixels bruts** (`Image.tobytes()`), découpés en **lignes entrelacées** :
+le morceau i contient les lignes i, i + 6, i + 12… Une panne n'efface pas
+un sixième de l'image d'un bloc, mais **une ligne sur six**, réparties sur
+toute la hauteur : chaque ligne perdue a des voisines intactes.
 
-Mêmes fichiers aléatoires pour les deux codes, D1 perdu pour le décodage et
-la réparation, Python pur sur un PC portable (les temps varient d'une
-machine à l'autre, les rapports entre RS et LRC beaucoup moins).
-Toutes les valeurs sont dans `resultats.csv`.
+---
+
+## 6. Mode dégradé
+
+### Pourquoi on ne peut pas tout récupérer au-delà de la tolérance
+
+Retrouver 6 morceaux de données inconnus demande **6 équations
+indépendantes**, c'est-à-dire 6 morceaux survivants dont les lignes de la
+matrice génératrice sont indépendantes. Avec 5 pannes sur 10, il ne reste
+que 5 morceaux : 5 équations pour 6 inconnues, le système a une infinité de
+solutions. Ce n'est pas une faiblesse de l'implémentation : **aucun** code
+à 10 morceaux pour 6 données ne peut faire mieux (borne de Singleton).
+
+### Ce qu'on récupère quand même
+
+`GET /fichier/<id>` ne plante jamais :
+
+1. **Lecture normale** : le central télécharge le plan de lecture, décode,
+   vérifie les hashs → statut **`intact`**.
+2. Si c'est impossible, **mode dégradé** : le central télécharge tout ce qui
+   reste et `decoder_partiel` récupère :
+   - les **morceaux de données survivants** (code systématique : rien à calculer) ;
+   - pour LRC, les morceaux **réparables localement** (seul perdu de son groupe : XOR) ;
+   - les **sous-systèmes résolubles** : Gauss-Jordan sur [lignes disponibles | I] ;
+     la donnée j est récupérable exactement quand une ligne réduite vaut
+     `e_j` (fonction `combinaisons_unitaires` de `matrice.py`, vérifiée
+     contre un calcul de rang sur toutes les combinaisons de pannes).
+3. Chaque morceau récupéré est **vérifié avec son hash** ; les morceaux
+   perdus sont **remplacés par des zéros**.
+4. Statut **`degrade`** s'il reste au moins un octet utile, **`perdu`**
+   seulement si **aucun morceau de données** n'a pu être retrouvé.
+
+Exemple : LRC avec D1, D2, D4, Q1 et Q2 perdus (5 pannes). D4 est le seul
+perdu de son groupe, donc `D4 = D5 ⊕ D6 ⊕ P2` ; D1 et D2 restent perdus (une
+seule équation, P1, pour deux inconnues). Avec RS, dans le même cas, seules
+les données survivantes sont utilisables (D3, D5, D6) : un code MDS ne peut
+rien recalculer avec moins de k morceaux.
+
+### Réponse JSON
+
+```json
+{
+  "id": "3d59200d9f20", "nom": "photo.png", "algo": "lrc",
+  "statut": "degrade",
+  "pourcentage_recupere": 66.2,
+  "morceaux_perdus": ["D1", "D2"],
+  "lignes_perdues": [[0, 2], [6, 8], "…"], "nb_lignes_perdues": 54,
+  "liens": {"fichier": "/telecharger/3d59200d9f20/fichier",
+            "brute": "/telecharger/3d59200d9f20/brute",
+            "interpolee": "/telecharger/3d59200d9f20/interpolee",
+            "original": "/telecharger/3d59200d9f20/original"},
+  "morceaux_lus": 5, "octets_transferes": 97200, "temps_decodage_ms": 48.2,
+  "noeuds_morts": ["noeud1", "noeud2", "noeud4", "noeud9", "noeud10"]
+}
+```
+
+- **Fichier texte ou binaire** : le fichier rendu a des **zéros** aux
+  endroits perdus, et `plages_perdues` liste les plages d'octets
+  `[début, fin[` (ex. `[[171, 513]]`). Le site affiche les octets perdus
+  d'un texte avec le caractère ▒.
+- **Image** : reconstruite avec `Image.frombytes(mode, (largeur, hauteur))`
+  grâce aux métadonnées, en deux versions PNG (sans perte) :
+  - **brute** : lignes perdues en noir ;
+  - **interpolée** : chaque ligne perdue = moyenne de la ligne connue la plus
+    proche au-dessus et en dessous (copie de la voisine au bord de l'image).
+  `original` est une copie réduite (512 px au plus) gardée dans
+  `/meta/references/` **uniquement pour l'affichage côte à côte** : elle ne
+  sert jamais au décodage.
+
+![Original, brute, interpolée](exemple_degrade.png)
+
+*Image test, LRC, 5 pannes (D1, D2, D4, Q1, Q2) : original, version brute,
+version interpolée. D4 a été réparé par XOR ; D1 et D2 (1 ligne sur 3) sont
+interpolés.*
+
+---
+
+## 7. Scénario de démonstration
+
+Sur le site (ou avec curl, voir section 4) :
+
+1. **Upload** : choisir **LRC**, envoyer une image (par ex. `image_test.png`,
+   générée par le benchmark). La liste indique « complet · image PNG ». Les
+   métadonnées montrent `"decoupage": "lignes_entrelacees"`.
+2. **2 pannes → intact** : mettre en panne `noeud2` et `noeud9`, puis
+   « Lire ». Badge **intact**, 100 %. Le journal montre 6 lectures : D2 est
+   recalculé par XOR de D1, D3, P1.
+3. **5 pannes → dégradé** : mettre aussi en panne `noeud1`, `noeud4` et
+   `noeud10`. « Lire » : badge **dégradé**, environ **66 %** récupéré, D1 et D2
+   perdus, D4 réparé localement. Les trois images apparaissent côte à côte :
+   lignes noires dans la version brute, image presque intacte dans la version
+   interpolée (PSNR ≈ 9 dB → ≈ 33 dB). Avec un fichier RS, la même panne ne
+   laisse que D3, D5 et D6 (50 %).
+4. **Réparation** : relancer les 5 nœuds, « Vider le disque » de `noeud2`,
+   puis « Réparer les morceaux manquants ». Le journal montre que LRC ne lit
+   que **3 morceaux** (`noeud1`, `noeud3`, `noeud7`) ; un fichier RS en lit 6.
+   Relire : **intact**.
+5. Ouvrir **Comparaison** pour voir les métriques de toutes ces opérations.
+
+`scenarios.py` automatise un scénario équivalent sur les vrais conteneurs
+(écriture, 1 et 4 pannes, 5 pannes en mode dégradé, réparation, 50 essais
+aléatoires).
+
+---
+
+## 8. Benchmark et tests
+
+### Tests (pytest)
+
+```bash
+python -m pytest          # 106 tests (+ 5553 sous-tests), environ 10 s
+```
+
+| Fichier | Ce qui est vérifié |
+|---------|--------------------|
+| `test_reed_solomon.py` | GF(2^8), matrices, RS, prototype local |
+| `test_lrc.py` | structure LRC, coefficients de Huang, maximalement récupérable (1024 cas), réparation locale |
+| `test_codage.py` | encodage / décodage pour **toutes** les combinaisons de pannes tolérées, codes systématiques, `tolerance()`, décodage partiel comparé à un calcul de rang |
+| `test_decoupage.py` | découpages contigu et entrelacé (aller-retour), plages perdues, fonctions du benchmark |
+| `test_metadonnees.py` | métadonnées écrites **avant** le premier envoi (nœuds simulés), contenu, placement, image en pixels bruts entrelacés, `complet` |
+| `test_mode_degrade.py` | avec m + 1 pannes et plus : pas `perdu` tant qu'une donnée survit, octets survivants exacts ; images (RGB, L, RGBA) : dimensions et mode ; scénarios de bout en bout ; morceau corrompu |
+| `test_api.py` | `/etat`, pannes, réparation (6 lectures RS, 3 LRC), réparation locale au-delà de la tolérance, métriques |
+| `test_metriques.py` | enregistrement et résumé des métriques |
+
+Les tests du central n'utilisent ni Docker ni le réseau : `tests/conftest.py`
+remplace le module `requests` du central par 10 **nœuds simulés** en
+mémoire, que l'on peut « tuer ».
+
+### Benchmark
+
+```bash
+python benchmark.py             # complet (5 à 10 min selon la machine)
+python benchmark.py --rapide    # sans le fichier de 10 Mo (environ 40 s)
+```
+
+1. Valeurs exactes (toutes les combinaisons de pannes).
+2. Fichiers de **1 Ko, 1 Mo et 10 Mo** : temps d'encodage, de décodage
+   (D1 perdu), de réparation, morceaux et octets lus.
+3. **Monte Carlo** : 1000 essais pour chaque nombre de pannes de **1 à 8**
+   (mêmes pannes et mêmes données pour les deux codes) : taux de
+   récupération complète et pourcentage moyen récupéré. Chaque octet
+   récupéré est comparé à l'original.
+4. **Image test** (`image_test.png`, 192 × 128) : PSNR entre l'original et
+   l'image reconstruite (brute et interpolée), moyenne sur les essais non
+   intacts.
+
+Sorties : `resultats.csv` (une ligne par valeur), `benchmark_temps.png`,
+`benchmark_reparation.png`, `benchmark_survie.png`, `benchmark_degrade.png`,
+`benchmark_psnr.png`, `exemple_degrade.png`.
+
+---
+
+## 9. Résultats et discussion RS / LRC
+
+Python pur, PC portable : les temps varient d'une machine à l'autre, les
+rapports entre RS et LRC beaucoup moins. Monte Carlo : 1000 essais par
+colonne ; les valeurs exactes sont entre parenthèses.
+
+### Coût et réparation
 
 | Mesure | RS(6, 4) | LRC(6, 2, 2) |
 |---|---:|---:|
 | Surcoût de stockage | ×1,67 | ×1,67 |
-| Pannes tolérées quelles qu'elles soient | 4 | 3 |
-| Lectures pour réparer 1 panne (moyenne sur les 10 morceaux) | 6,0 | 3,6 |
-| Lectures pour réparer D1 | 6 | 3 |
-| Octets lus pour réparer D1 (fichier de 10 Mo) | 10,00 Mo | 5,00 Mo |
-| Encodage (1 Ko) | 2 ms | 2 ms |
-| Décodage, D1 perdu (1 Ko) | 1 ms | 48 µs |
-| Réparation de D1 (1 Ko) | 1 ms | 51 µs |
-| Encodage (1 Mo) | 2,2 s | 2,5 s |
-| Décodage, D1 perdu (1 Mo) | 1,4 s | 43 ms |
-| Réparation de D1 (1 Mo) | 1,6 s | 42 ms |
-| Encodage (10 Mo) | 23,2 s | 23,6 s |
-| Décodage, D1 perdu (10 Mo) | 16,2 s | 457 ms |
-| Réparation de D1 (10 Mo) | 16,2 s | 443 ms |
-| Récupération, 1 panne (Monte Carlo, 1000 essais / exact) | 100 % / 100 % | 100 % / 100 % |
-| Récupération, 2 pannes (Monte Carlo, 1000 essais / exact) | 100 % / 100 % | 100 % / 100 % |
-| Récupération, 3 pannes (Monte Carlo, 1000 essais / exact) | 100 % / 100 % | 100 % / 100 % |
-| Récupération, 4 pannes (Monte Carlo, 1000 essais / exact) | 100 % / 100 % | 84,7 % / 85,7 % |
-| Récupération, 5 pannes (Monte Carlo, 1000 essais / exact) | 0 % / 0 % | 0 % / 0 % |
+| Pannes tolérées quelles qu'elles soient | **4** | 3 |
+| Lectures pour réparer 1 panne (moyenne sur les 10 morceaux) | 6,0 | **3,6** |
+| Lectures pour réparer D1 | 6 | **3** |
+| Octets lus pour réparer D1 (fichier de 10 Mo) | 10,0 Mo | **5,0 Mo** |
+| Encodage 1 Ko / 1 Mo / 10 Mo | 2 ms / 4,4 s / 52,7 s | 2 ms / 5,0 s / 50,1 s |
+| Décodage avec D1 perdu, 1 Mo / 10 Mo | 3,6 s / 32,1 s | **0,12 s / 0,95 s** |
+| Réparation de D1, 1 Mo / 10 Mo | 3,4 s / 21,0 s | **0,10 s / 0,90 s** |
+
+Les temps absolus varient beaucoup d'une exécution à l'autre sur la même
+machine (de 23 s à 53 s pour encoder 10 Mo) ; les rapports entre les deux
+codes, eux, restent stables : encodage équivalent, décodage et réparation
+d'une donnée **plus de 20 fois plus rapides** avec LRC.
+
+### Pannes : Monte Carlo (1000 essais par ligne)
+
+| Pannes | Récupération complète RS | Récupération complète LRC | % récupéré RS | % récupéré LRC | PSNR image RS (brute → interpolée) | PSNR image LRC (brute → interpolée) |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 100 % (100 %) | 100 % (100 %) | 100 % | 100 % | intacte | intacte |
+| 2 | 100 % (100 %) | 100 % (100 %) | 100 % | 100 % | intacte | intacte |
+| 3 | 100 % (100 %) | 100 % (100 %) | 100 % | 100 % | intacte | intacte |
+| 4 | **100 % (100 %)** | 84,7 % (85,7 %) | **100 %** | 95,0 % | intacte | 9,7 → 32,8 dB |
+| 5 | 0 % (0 %) | 0 % (0 %) | 49,9 % (50,0 %) | **56,0 %** (56,0 %) | 7,9 → 30,5 dB | 8,5 → 31,3 dB |
+| 6 | 0 % | 0 % | 39,8 % (40,0 %) | **42,7 %** (42,9 %) | 7,0 → 28,8 dB | 7,2 → 29,1 dB |
+| 7 | 0 % | 0 % | 30,9 % (30,0 %) | **31,8 %** (30,8 %) | 6,3 → 26,7 dB | 6,4 → 26,8 dB |
+| 8 | 0 % | 0 % | 19,3 % (20,0 %) | 19,3 % (20,0 %) | 5,6 → 22,9 dB | 5,6 → 22,9 dB |
+
+Le PSNR est la moyenne sur les essais où l'image n'est pas intacte (un
+PSNR infini n'a pas de moyenne). Au-delà de 30 dB, la différence avec
+l'original est difficile à voir.
 
 ![Temps de calcul](benchmark_temps.png)
 ![Coût de réparation](benchmark_reparation.png)
-![Taux de récupération](benchmark_survie.png)
+![Récupération complète](benchmark_survie.png)
+![Pourcentage récupéré](benchmark_degrade.png)
+![PSNR](benchmark_psnr.png)
 
-## Discussion
+### Discussion
 
-**Stockage : égalité.** Les deux codes utilisent 10 morceaux pour 6 de
-données, soit un surcoût de ×1,67. La comparaison est donc équitable : à
-budget disque égal, on échange de la tolérance aux pannes contre de la
+**Stockage : égalité.** 10 morceaux pour 6 de données dans les deux cas
+(×1,67). À budget disque égal, on échange de la tolérance contre une
 réparation bon marché.
 
-**Tolérance aux pannes : avantage RS.** RS(6, 4) est MDS : il tolère
-*n'importe quelles* 4 pannes. LRC(6, 2, 2) n'en garantit que 3, et
-récupère 85,7 % des cas à 4 pannes (le Monte Carlo trouve ~85 %, en
-accord avec le calcul exact). C'est le prix de la localité : sur les 4
-parités, 2 ne « voient » qu'un groupe. Les 30 cas perdus sont surtout
-« un groupe entier » ou « 3 pannes dans un groupe + une parité globale ».
-À 5 pannes, les deux codes échouent toujours. Pour retrouver la
-tolérance de RS, il faudrait une parité globale de plus (LRC(6, 2, 3),
-11 nœuds, ×1,83).
+**Tolérance garantie : avantage RS.** RS(6, 4) est MDS : *n'importe quelles*
+4 pannes. LRC(6, 2, 2) n'en garantit que 3 et récupère 85,7 % des cas à 4
+pannes : 2 de ses 4 parités ne « voient » qu'un groupe. À 5 pannes, aucun
+des deux ne peut tout relire.
 
-**Réparation : avantage LRC, et c'est le cas le plus fréquent.** Pour
-une panne sur un morceau de données ou une parité locale (8 morceaux sur
-10), LRC lit 3 morceaux au lieu de 6 : **deux fois moins de trafic
-réseau** (5 Mo au lieu de 10 Mo pour réparer D1 d'un fichier de 10 Mo).
-Pour Q1 ou Q2, il faut toutes les données : 6 lectures, comme RS. En
-moyenne : 3,6 lectures contre 6, soit **40 % de trafic de réparation en
-moins**. Comme la plupart des pannes réelles sont des pannes simples,
-c'est ce cas qui compte le plus. Une réparation plus rapide réduit aussi
-la durée pendant laquelle le système est fragilisé.
+**Réparation d'une panne : avantage LRC, et c'est le cas le plus
+fréquent.** Pour 8 morceaux sur 10, LRC lit 3 morceaux au lieu de 6 :
+**deux fois moins de trafic réseau** pour réparer D1. En moyenne sur les 10
+morceaux : 3,6 lectures contre 6 (**−40 %**). Le décodage avec une donnée
+perdue est aussi bien plus rapide (un XOR au lieu d'une inversion de
+matrice suivie de 36 multiplications par octet).
 
-**Temps de calcul.** À l'encodage, les deux codes passent par la même
-boucle « matrice × octets » (choix volontaire pour comparer
-équitablement) : les temps sont presque identiques (quelques % d'écart,
-dans un sens ou dans l'autre selon les exécutions). Les lignes creuses des
-parités locales (beaucoup de 0) pourraient être exploitées par une
-implémentation optimisée, mais ce n'est pas le cas ici. Au
-décodage avec une panne, LRC est **plus de 30 fois plus rapide** : un XOR
-de 3 morceaux au lieu d'une inversion de matrice suivie de 36
-multiplications par octet. En Python pur, cet écart est énorme ; dans une
-implémentation en C, le calcul deviendrait négligeable devant le réseau
-et les disques, et c'est le nombre de morceaux lus qui resterait la
-différence importante.
+**Au-delà de la tolérance : léger avantage LRC.** Grâce aux groupes, LRC
+répare souvent un groupe par XOR même quand le fichier entier est perdu
+pour le décodage complet : avec 5 pannes, il récupère en moyenne **56 %**
+des données contre **50 %** pour RS (un code MDS ne peut rien recalculer
+avec moins de k morceaux : il ne garde que les données survivantes). L'écart
+se réduit quand les pannes augmentent, et disparaît à 8 pannes. Pour les
+images, l'interpolation fait passer le PSNR d'environ 8 dB (lignes noires)
+à environ 30 dB à 5 pannes : l'image reste **parfaitement reconnaissable**
+alors qu'un PNG avec 5 octets perdus serait souvent illisible.
 
-**Lecture sans panne : égalité.** Les deux codes sont systématiques : on
-lit les 6 morceaux de données et on les recolle, sans aucun calcul.
+**Lecture sans panne et encodage : égalité.** Les deux codes sont
+systématiques (lecture = recoller D1..D6) et passent par la même boucle
+« matrice × octets » à l'encodage.
 
-**Conclusion.** RS est préférable quand on veut la meilleure tolérance
-aux pannes pour un surcoût donné (archivage, données froides). LRC est
-préférable quand les réparations sont fréquentes et que le réseau est la
-ressource limitante, ce qui est le cas des grands centres de données :
-c'est pour cette raison qu'Azure l'a adopté.
+### Conclusion : quand choisir l'un ou l'autre ?
 
-## Limites
+- **Reed-Solomon** quand la priorité est la **tolérance maximale** pour un
+  surcoût donné, et que les réparations sont rares : archivage, données
+  froides, petits systèmes où le réseau n'est pas le goulot d'étranglement.
+- **LRC** quand les **pannes simples sont fréquentes** et que le **réseau
+  est la ressource limitante** (grands centres de données) : la réparation
+  coûte deux fois moins, et le mode dégradé récupère un peu plus. C'est le
+  choix d'Azure. Pour retrouver la tolérance de RS, il faudrait une parité
+  globale de plus : LRC(6, 2, 3), 11 nœuds, ×1,83.
 
-- Les calculs se font octet par octet en Python pur (environ 2 s par Mo
-  pour encoder) : c'est lisible, mais lent.
-- `metriques.json` est réécrit en entier à chaque opération : très bien
-  pour une démo, mais pas pour des millions d'opérations.
-- La réparation ne recrée les morceaux que sur les nœuds **vivants** ; un
-  nœud en panne sera réparé après son redémarrage.
-- Le Monte Carlo utilise de petits fichiers (600 octets) : il vérifie la
-  logique de récupération, pas la vitesse.
+---
+
+## 10. Limites et améliorations possibles
+
+- **Vitesse** : calcul octet par octet en Python pur (≈ 2 s par Mo à
+  l'encodage), d'où la limite de 5 Mo par fichier et de 4 Mo de pixels bruts
+  par image. Amélioration : multiplier des morceaux entiers avec
+  `bytes.translate` (une table de 256 octets par coefficient) et des XOR sur
+  de grands entiers, ou numpy : facilement 100 fois plus rapide.
+- **Images** : l'image rendue est toujours en PNG (sans perte) ; un JPEG relu
+  n'a donc pas les mêmes octets que le fichier envoyé, mais les mêmes
+  pixels (c'est le hash des pixels qui est vérifié). Un GIF animé ne garde
+  que sa première image ; une image à palette est convertie en RGB(A).
+  L'interpolation est volontairement simple (moyenne de deux lignes) : une
+  interpolation qui suit les contours ferait mieux.
+- **Copie de référence** : la version « original » affichée côte à côte est
+  une vignette gardée sur le central, ce qu'un vrai système ne ferait pas.
+- **Un seul central** : c'est un point unique de panne, et les métadonnées
+  ne sont pas répliquées. Amélioration : répliquer `/meta` (3 copies) ou
+  utiliser un consensus (Raft).
+- **Placement fixe** : le morceau i est toujours sur `noeud(i+1)` ; un vrai
+  système répartirait les morceaux (hachage cohérent) et éviterait de
+  mettre deux morceaux d'un même groupe LRC dans la même baie.
+- **Latence avec un nœud arrêté** : mesurée par `scenarios.py`, une lecture
+  prend environ 0,2 s sans panne mais environ 4 s dès qu'un nœud est arrêté,
+  quel que soit leur nombre (les requêtes partent en parallèle). Le délai
+  d'une seconde de `requests` ne couvre probablement pas la résolution DNS
+  du nom d'un conteneur arrêté. Amélioration : garder en cache la liste des
+  nœuds vivants, ou viser les nœuds par adresse IP.
+- **Réparation manuelle** : `/reparer` est déclenchée à la main et ne
+  recrée les morceaux que sur les nœuds vivants.
+- **Métriques** : `metriques.json` est réécrit en entier à chaque opération
+  (très bien pour une démo, pas pour des millions d'opérations).
+- **Sécurité** : le socket Docker monté dans le central lui donne un contrôle
+  total sur Docker ; acceptable pour une simulation sur sa propre machine
+  uniquement. Aucune authentification sur l'API.
+
+---
+
+## 11. Références
+
+- J. S. Plank, *A Tutorial on Reed-Solomon Coding for Fault-Tolerance in
+  RAID-like Systems*, Technical Report CS-96-332, University of Tennessee, 1996.
+- J. S. Plank, Y. Ding, *Note: Correction to the 1997 Tutorial on
+  Reed-Solomon Coding*, Technical Report CS-03-504, University of
+  Tennessee, 2003 (publié dans *Software: Practice and Experience*, 2005).
+- C. Huang, H. Simitci, Y. Xu, A. Ogus, B. Calder, P. Gopalan, J. Li,
+  S. Yekhanin, *Erasure Coding in Windows Azure Storage*, USENIX Annual
+  Technical Conference (ATC), 2012.

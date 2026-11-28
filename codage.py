@@ -18,7 +18,7 @@ Vocabulaire
 """
 
 from corps_galois import addition, multiplication
-from matrice import multiplier_matrice_vecteur
+from matrice import combinaisons_unitaires, extraire_lignes, multiplier_matrice_vecteur
 
 
 class ErreurDecodage(Exception):
@@ -29,7 +29,12 @@ class Codage:
     """
     Classe de base. Une sous-classe doit définir :
         nom, k, n, matrice_generatrice (n lignes, k colonnes),
-        encoder(donnees) et plan_lecture(disponibles, voulus).
+        encoder(donnees), plan_lecture(disponibles, voulus) et tolerance().
+
+    Les deux codes du projet sont SYSTÉMATIQUES : les lignes 0..k-1 de la
+    matrice génératrice forment l'identité, donc les morceaux 0..k-1 sont
+    les données brutes. C'est ce qui rend le mode dégradé intéressant :
+    un morceau de données survivant se lit tel quel, sans aucun calcul.
     """
 
     nom = "?"
@@ -49,9 +54,21 @@ class Codage:
         """
         raise NotImplementedError
 
+    def tolerance(self):
+        """Nombre de pannes TOUJOURS récupérables, quels que soient les nœuds touchés."""
+        raise NotImplementedError
+
     # ------------------------------------------------------------------
     # Méthodes communes
     # ------------------------------------------------------------------
+    def parametres(self):
+        """Paramètres du code, tels qu'ils sont écrits dans les métadonnées."""
+        raise NotImplementedError
+
+    def nom_complet(self):
+        """Nom affiché, par exemple "LRC(6, 2, 2)"."""
+        raise NotImplementedError
+
     def surcout(self):
         """Octets stockés / octets utiles : 10 morceaux pour 6 de données -> 1,67."""
         return self.n / self.k
@@ -118,6 +135,46 @@ class Codage:
             morceau[position] = valeur
         return bytes(morceau)
 
+    # ------------------------------------------------------------------
+    # Mode dégradé : récupérer ce qui peut l'être
+    # ------------------------------------------------------------------
+    def _combinaisons_donnees(self, disponibles):
+        """
+        Pour chaque donnée j récupérable avec ces morceaux, la combinaison
+        des morceaux disponibles qui la redonne. Renvoie (indices, {j: combinaison}).
+        """
+        indices = sorted(disponibles)
+        lignes = extraire_lignes(self.matrice_generatrice, indices)
+        return indices, combinaisons_unitaires(lignes)
+
+    def donnees_recuperables(self, disponibles):
+        """
+        Index des morceaux de données que l'on peut retrouver, même quand
+        il y a trop de pannes pour tout décoder. Ne regarde que la
+        structure du code (pas besoin des octets) : sert au benchmark.
+        """
+        _indices, combinaisons = self._combinaisons_donnees(disponibles)
+        return sorted(combinaisons)
+
+    def decoder_partiel(self, morceaux_disponibles):
+        """
+        Décodage "au mieux" : renvoie {j: bytes} pour chaque morceau de
+        données récupérable (survivant, ou calculable à partir d'un
+        sous-système résoluble). Ne lève jamais ErreurDecodage : au pire,
+        on renvoie un dictionnaire vide.
+        """
+        resultat = {j: morceaux_disponibles[j] for j in range(self.k) if j in morceaux_disponibles}
+        if len(resultat) == self.k or not morceaux_disponibles:
+            return resultat
+
+        indices, combinaisons = self._combinaisons_donnees(morceaux_disponibles)
+        a_calculer = [j for j in sorted(combinaisons) if j not in resultat]
+        if a_calculer:
+            matrice = [combinaisons[j] for j in a_calculer]
+            morceaux = [morceaux_disponibles[i] for i in indices]
+            resultat.update(zip(a_calculer, self.multiplier_par_positions(matrice, morceaux)))
+        return resultat
+
     @staticmethod
     def multiplier_par_positions(matrice, morceaux):
         """
@@ -136,20 +193,24 @@ class Codage:
         return [bytes(morceau) for morceau in resultat]
 
 
-def proprietes_theoriques(codage, pannes_max=5):
+def proprietes_theoriques(codage, pannes_max=8):
     """
     Propriétés exactes du code, obtenues en essayant TOUTES les
     combinaisons de pannes (2^10 = 1024 au plus) : pas de hasard ici,
     contrairement au Monte Carlo du benchmark.
+
+    taux_recuperation[f]   : part des combinaisons de f pannes où TOUT est relu ;
+    pourcentage_recupere[f] : part moyenne des données retrouvées (mode dégradé).
     """
     from itertools import combinations
 
-    taux = {}
+    taux, pourcentage = {}, {}
     for nb_pannes in range(pannes_max + 1):
-        combinaisons = list(combinations(range(codage.n), nb_pannes))
-        recuperables = sum(codage.est_recuperable(set(range(codage.n)) - set(pannes))
-                           for pannes in combinaisons)
-        taux[nb_pannes] = recuperables / len(combinaisons)
+        survivants = [set(range(codage.n)) - set(pannes)
+                      for pannes in combinations(range(codage.n), nb_pannes)]
+        taux[nb_pannes] = sum(codage.est_recuperable(s) for s in survivants) / len(survivants)
+        pourcentage[nb_pannes] = (sum(len(codage.donnees_recuperables(s)) for s in survivants)
+                                  / (len(survivants) * codage.k))
 
     # Tolérance garantie : le plus grand nombre de pannes TOUJOURS récupérable.
     tolerance = max(f for f in taux if all(taux[g] == 1 for g in range(f + 1)))
@@ -162,14 +223,17 @@ def proprietes_theoriques(codage, pannes_max=5):
         "tolerance_garantie": tolerance,
         "lectures_reparation_1_panne": sum(lectures) / len(lectures),
         "taux_recuperation": taux,
+        "pourcentage_recupere": pourcentage,
     }
 
 
-def fabrique_codage(nom):
+def fabrique_codage(nom, parametres=None):
     """
-    Renvoie le codage demandé, avec les paramètres du projet (10 nœuds) :
+    Renvoie le codage demandé. Sans paramètres, ceux du projet (10 nœuds) :
         "rs"  -> Reed-Solomon RS(6, 4)
         "lrc" -> LRC(6, 2, 2)
+    Avec parametres (ex. {"k": 6, "m": 4}, lus dans les métadonnées d'un
+    fichier), le code est recréé exactement comme à l'écriture.
     """
     # Imports ici et pas en haut du fichier : reed_solomon.py et lrc.py
     # importent eux-mêmes ce module (pour hériter de Codage).
@@ -177,9 +241,9 @@ def fabrique_codage(nom):
     from reed_solomon import ReedSolomon
 
     if nom == "rs":
-        return ReedSolomon(6, 4)
+        return ReedSolomon(**(parametres or {"k": 6, "m": 4}))
     if nom == "lrc":
-        return LRC(6, 2, 2)
+        return LRC(**(parametres or {"k": 6, "l": 2, "r": 2}))
     raise ValueError(f"Algorithme inconnu : {nom!r} (choisir 'rs' ou 'lrc')")
 
 

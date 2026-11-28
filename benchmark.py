@@ -9,10 +9,15 @@ Ce qui est mesuré, pour chaque code et chaque taille de fichier :
     - le temps d'encodage ;
     - le temps de décodage quand le morceau D1 est perdu ;
     - la réparation de D1 : temps, morceaux lus, octets lus ;
-puis un Monte Carlo : 1000 essais avec 1, 2, 3, 4 et 5 pannes tirées au
-hasard, pour estimer le taux de récupération de chaque code.
+puis un Monte Carlo : 1000 essais pour chaque nombre de pannes de 1 à 8
+(pannes tirées au hasard), qui mesure :
+    - le taux de récupération complète ;
+    - le pourcentage moyen récupéré (mode dégradé, voir codage.decoder_partiel) ;
+    - pour une image test, le PSNR entre l'original et l'image reconstruite,
+      avec les lignes perdues en noir ("brute") ou interpolées.
 
-Sorties : resultats.csv et trois graphiques PNG (benchmark_*.png).
+Sorties : resultats.csv, des graphiques PNG (benchmark_*.png), l'image
+test (image_test.png) et un exemple de reconstruction (exemple_degrade.png).
 
 Pour être juste, les deux codes reçoivent exactement les mêmes données et,
 dans le Monte Carlo, exactement les mêmes pannes (même tirage).
@@ -30,11 +35,18 @@ matplotlib.use("Agg")            # pas de fenêtre : on enregistre des PNG
 import matplotlib.pyplot as plt
 from matplotlib.ticker import FuncFormatter
 
-from codage import ALGORITHMES, ErreurDecodage, fabrique_codage, proprietes_theoriques
+from PIL import Image, ImageDraw
+
+import decoupage
+from codage import ALGORITHMES, fabrique_codage, proprietes_theoriques
+from images import interpoler_lignes, psnr
 
 TAILLES = {"1 Ko": 1024, "1 Mo": 1024 ** 2, "10 Mo": 10 * 1024 ** 2}
 NB_ESSAIS = 1000
-PANNES_TESTEES = [1, 2, 3, 4, 5]
+PANNES_TESTEES = [1, 2, 3, 4, 5, 6, 7, 8]
+TAILLE_IMAGE = (192, 128)        # largeur, hauteur de l'image test
+FICHIER_IMAGE = "image_test.png"
+PANNES_EXEMPLE = (0, 1, 3, 8, 9)  # D1, D2, D4 + 2 parités globales : 5 pannes
 TAILLE_MONTE_CARLO = 600         # petits fichiers : on teste la logique, pas la vitesse
 GRAINE = 2026                    # mêmes résultats à chaque exécution
 FICHIER_CSV = "resultats.csv"
@@ -50,10 +62,8 @@ TEXTE, TEXTE_2, GRILLE = "#191919", "#666666", "#e2e2de"
 # Outils
 # ----------------------------------------------------------------------
 def decouper(contenu, k):
-    """Même découpage que le central : k morceaux égaux, padding de zéros."""
-    taille_morceau = max(1, -(-len(contenu) // k))
-    contenu = contenu + bytes(taille_morceau * k - len(contenu))
-    return [contenu[i * taille_morceau:(i + 1) * taille_morceau] for i in range(k)]
+    """Même découpage que le central (decoupage.py) : k morceaux égaux, padding de zéros."""
+    return decoupage.decouper_contigu(contenu, k)[0]
 
 
 def chronometrer(fonction, *arguments):
@@ -113,45 +123,162 @@ def mesurer_performances(tailles):
 
 
 # ----------------------------------------------------------------------
-# 2. Monte Carlo : taux de récupération selon le nombre de pannes
+# 2. Monte Carlo : taux de récupération et pourcentage récupéré
 # ----------------------------------------------------------------------
+def un_essai_fichier(codage, contenu, pannes):
+    """
+    Renvoie (récupération complète ?, pourcentage d'octets utiles retrouvés).
+    Les octets retrouvés sont comparés à l'original : un octet faux ferait
+    échouer le benchmark (AssertionError), pas seulement baisser le score.
+    """
+    donnees, taille_morceau, _padding = decoupage.decouper_contigu(contenu, codage.k)
+    morceaux = codage.encoder(donnees)
+    survivants = {i: morceaux[i] for i in range(codage.n) if i not in pannes}
+    recuperees = codage.decoder_partiel(survivants)
+    for j, morceau in recuperees.items():
+        if morceau != donnees[j]:
+            raise AssertionError(f"{codage.nom} : D{j + 1} mal reconstruit avec les pannes {pannes}")
+    perdus = [j for j in range(codage.k) if j not in recuperees]
+    plages = decoupage.plages_perdues_contigu(perdus, taille_morceau, len(contenu))
+    octets_perdus = sum(fin - debut for debut, fin in plages)
+    return not octets_perdus, 100 * (len(contenu) - octets_perdus) / len(contenu)
+
+
 def monte_carlo():
     """
     Pour chaque nombre de pannes, NB_ESSAIS tirages de nœuds en panne. Le
-    même tirage est appliqué aux deux codes. Un essai réussit si le
-    décodage redonne exactement le fichier (vérification par SHA-256).
+    même tirage (et le même contenu) est appliqué aux deux codes.
     """
     generateur = random.Random(GRAINE)
     codages = {algo: fabrique_codage(algo) for algo in ALGORITHMES}
     n = codages["rs"].n
     taux = {algo: {} for algo in ALGORITHMES}
+    pourcentage = {algo: {} for algo in ALGORITHMES}
 
     for nb_pannes in PANNES_TESTEES:
-        reussites = {algo: 0 for algo in ALGORITHMES}
+        resultats = {algo: [] for algo in ALGORITHMES}
         for _ in range(NB_ESSAIS):
             pannes = set(generateur.sample(range(n), nb_pannes))
             contenu = generateur.randbytes(TAILLE_MONTE_CARLO)
             for algo, codage in codages.items():
-                donnees = decouper(contenu, codage.k)
-                morceaux = codage.encoder(donnees)
-                survivants = {i: morceaux[i] for i in range(n) if i not in pannes}
-                try:
-                    donnees_lues, _nb = codage.decoder(survivants)
-                except ErreurDecodage:
-                    continue
-                if sha256(donnees_lues) == sha256(donnees):
-                    reussites[algo] += 1
+                resultats[algo].append(un_essai_fichier(codage, contenu, pannes))
         for algo in ALGORITHMES:
-            taux[algo][nb_pannes] = reussites[algo] / NB_ESSAIS
+            taux[algo][nb_pannes] = sum(complet for complet, _ in resultats[algo]) / NB_ESSAIS
+            pourcentage[algo][nb_pannes] = sum(p for _, p in resultats[algo]) / NB_ESSAIS
         afficher(f"  {nb_pannes} panne(s) : " + ", ".join(
-            f"{algo.upper()} {taux[algo][nb_pannes]:.1%}" for algo in ALGORITHMES))
-    return taux
+            f"{algo.upper()} {taux[algo][nb_pannes]:.1%} complet, "
+            f"{pourcentage[algo][nb_pannes]:.1f} % récupéré" for algo in ALGORITHMES))
+    return taux, pourcentage
 
 
 # ----------------------------------------------------------------------
-# 3. Sorties : CSV et graphiques
+# 3. Image test : PSNR de l'image reconstruite
 # ----------------------------------------------------------------------
-def ecrire_csv(performances, taux_monte_carlo, theorie):
+def creer_image_test():
+    """Image synthétique (dégradés, formes, texte) : des lignes voisines se ressemblent, comme une photo."""
+    largeur, hauteur = TAILLE_IMAGE
+    image = Image.new("RGB", TAILLE_IMAGE)
+    dessin = ImageDraw.Draw(image)
+    for y in range(hauteur):
+        dessin.line([(0, y), (largeur - 1, y)],
+                    fill=(40 + y * 180 // hauteur, 90 + y // 2, 230 - y * 150 // hauteur))
+    dessin.ellipse([60, 20, 150, 100], fill=(245, 205, 60))
+    dessin.rectangle([12, 70, 52, 122], fill=(35, 110, 60))
+    dessin.polygon([(150, 120), (185, 50), (190, 120)], fill=(120, 60, 140))
+    dessin.text((70, 108), "RS / LRC", fill=(255, 255, 255))
+    image.save(FICHIER_IMAGE)
+    return image
+
+
+class ReconstructeurImage:
+    """
+    Reconstruit l'image test d'après les pannes, avec un cache.
+
+    Le résultat ne dépend que de l'ENSEMBLE des morceaux de données
+    retrouvés (au plus 2^6 = 64 cas), pas du tirage lui-même : on décode
+    réellement (decoder_partiel) la première fois qu'un cas se présente,
+    puis on réutilise son PSNR. Sans ce cache, 16 000 décodages d'image
+    en Python pur prendraient des dizaines de minutes.
+    """
+
+    def __init__(self, codage, image):
+        self.codage = codage
+        self.pixels = image.tobytes()
+        self.hauteur = image.height
+        self.octets_par_ligne = len(self.pixels) // image.height
+        donnees, _taille, _padding = decoupage.decouper_lignes(self.pixels, self.octets_par_ligne, codage.k)
+        self.morceaux = codage.encoder(donnees)
+        self.cache = {}
+
+    def reconstruire(self, pannes):
+        """Renvoie (pixels avec les lignes perdues en noir, pixels interpolés)."""
+        survivants = {i: self.morceaux[i] for i in range(self.codage.n) if i not in pannes}
+        recuperees = self.codage.decoder_partiel(survivants)
+        perdus = [j for j in range(self.codage.k) if j not in recuperees]
+        brute = decoupage.assembler_lignes(recuperees, self.codage.k, self.hauteur, self.octets_par_ligne)
+        lignes = decoupage.lignes_perdues(perdus, self.codage.k, self.hauteur)
+        return brute, interpoler_lignes(brute, self.octets_par_ligne, lignes)
+
+    def psnr(self, pannes):
+        """(PSNR brute, PSNR interpolée) en dB ; infini si l'image est intacte."""
+        survivants = set(range(self.codage.n)) - set(pannes)
+        cle = tuple(self.codage.donnees_recuperables(survivants))
+        if cle not in self.cache:
+            brute, interpolee = self.reconstruire(pannes)
+            self.cache[cle] = (psnr(self.pixels, brute), psnr(self.pixels, interpolee))
+        return self.cache[cle]
+
+
+def moyenne_finie(valeurs):
+    """Moyenne des PSNR des essais NON intacts (un PSNR infini n'a pas de moyenne)."""
+    finies = [v for v in valeurs if v != float("inf")]
+    return sum(finies) / len(finies) if finies else None
+
+
+def texte_psnr(valeur):
+    return "intact" if valeur is None else f"{valeur:.1f} dB"
+
+
+def monte_carlo_image(image):
+    generateur = random.Random(GRAINE + 1)
+    reconstructeurs = {algo: ReconstructeurImage(fabrique_codage(algo), image) for algo in ALGORITHMES}
+    n = reconstructeurs["rs"].codage.n
+    resultats = {algo: {} for algo in ALGORITHMES}
+    for nb_pannes in PANNES_TESTEES:
+        essais = {algo: [] for algo in ALGORITHMES}
+        for _ in range(NB_ESSAIS):
+            pannes = generateur.sample(range(n), nb_pannes)
+            for algo, reconstructeur in reconstructeurs.items():
+                essais[algo].append(reconstructeur.psnr(pannes))
+        for algo in ALGORITHMES:
+            resultats[algo][nb_pannes] = {
+                "psnr_brute": moyenne_finie([b for b, _ in essais[algo]]),
+                "psnr_interpolee": moyenne_finie([i for _, i in essais[algo]]),
+                "part_intacte": sum(b == float("inf") for b, _ in essais[algo]) / NB_ESSAIS,
+            }
+        afficher(f"  {nb_pannes} panne(s) : " + ", ".join(
+            f"{algo.upper()} {texte_psnr(resultats[algo][nb_pannes]['psnr_brute'])} brute -> "
+            f"{texte_psnr(resultats[algo][nb_pannes]['psnr_interpolee'])} interpolée"
+            for algo in ALGORITHMES))
+    enregistrer_exemple(reconstructeurs["lrc"], image)
+    return resultats
+
+
+def enregistrer_exemple(reconstructeur, image):
+    """Original, brute et interpolée côte à côte, pour le README."""
+    brute, interpolee = reconstructeur.reconstruire(PANNES_EXEMPLE)
+    largeur, hauteur = image.size
+    montage = Image.new("RGB", (3 * largeur + 20, hauteur), "white")
+    for position, pixels in enumerate((image.tobytes(), brute, interpolee)):
+        montage.paste(Image.frombytes("RGB", image.size, pixels), (position * (largeur + 10), 0))
+    montage.save("exemple_degrade.png")
+    afficher("  exemple_degrade.png (LRC, pannes D1, D2, D4, Q1, Q2)")
+
+
+# ----------------------------------------------------------------------
+# 4. Sorties : CSV et graphiques
+# ----------------------------------------------------------------------
+def ecrire_csv(performances, monte_carlo_fichiers, resultats_image, theorie):
     """Format "long" : une ligne par valeur, facile à relire dans un tableur."""
     lignes = []
     for algo in ALGORITHMES:
@@ -165,16 +292,32 @@ def ecrire_csv(performances, taux_monte_carlo, theorie):
                     "octets" if mesure.startswith("octets") else "morceaux")
                 lignes.append((algo, mesure, nom_taille,
                                round(valeur, 6) if unite == "s" else valeur, unite))
-        for nb_pannes, taux in taux_monte_carlo[algo].items():
-            lignes.append((algo, "taux_recuperation_monte_carlo", f"{nb_pannes} pannes", taux, "fraction"))
-            lignes.append((algo, "taux_recuperation_exact", f"{nb_pannes} pannes",
-                           round(theorie[algo]["taux_recuperation"][nb_pannes], 4), "fraction"))
+        taux, pourcentage = monte_carlo_fichiers
+        for nb_pannes in PANNES_TESTEES:
+            pannes = f"{nb_pannes} pannes"
+            image = resultats_image[algo][nb_pannes]
+            lignes += [
+                (algo, "taux_recuperation_monte_carlo", pannes, taux[algo][nb_pannes], "fraction"),
+                (algo, "taux_recuperation_exact", pannes,
+                 round(theorie[algo]["taux_recuperation"][nb_pannes], 4), "fraction"),
+                (algo, "pourcentage_recupere_monte_carlo", pannes, round(pourcentage[algo][nb_pannes], 2), "%"),
+                (algo, "pourcentage_recupere_exact", pannes,
+                 round(100 * theorie[algo]["pourcentage_recupere"][nb_pannes], 2), "%"),
+                (algo, "image_part_intacte", pannes, image["part_intacte"], "fraction"),
+                (algo, "image_psnr_brute", pannes, arrondi(image["psnr_brute"]), "dB"),
+                (algo, "image_psnr_interpolee", pannes, arrondi(image["psnr_interpolee"]), "dB"),
+            ]
 
     with open(FICHIER_CSV, "w", newline="", encoding="utf-8") as fichier:
         ecrivain = csv.writer(fichier)
         ecrivain.writerow(["algorithme", "mesure", "parametre", "valeur", "unite"])
         ecrivain.writerows(lignes)
     afficher(f"  {FICHIER_CSV} : {len(lignes)} lignes")
+
+
+def arrondi(valeur):
+    """PSNR arrondi ; vide dans le CSV si tous les essais étaient intacts."""
+    return "" if valeur is None else round(valeur, 2)
 
 
 def preparer_axes(axe, titre, unite):
@@ -248,15 +391,48 @@ def graphique_reparation(performances):
     enregistrer(figure, "benchmark_reparation.png", marge_bas=0.1)   # place pour la légende
 
 
-def graphique_survie(taux_monte_carlo):
-    figure, axe = plt.subplots(figsize=(8, 4))
-    categories = [f"{p} panne{'s' if p > 1 else ''}" for p in PANNES_TESTEES]
-    valeurs = {algo: [taux_monte_carlo[algo][p] * 100 for p in PANNES_TESTEES] for algo in ALGORITHMES}
-    barres_groupees(axe, categories, valeurs, lambda v: f"{v:.0f} %")
-    preparer_axes(axe, f"Taux de récupération, Monte Carlo ({NB_ESSAIS} essais par colonne, plus haut = mieux)", "%")
+CATEGORIES_PANNES = [str(p) for p in PANNES_TESTEES]
+
+
+def graphique_pourcentages(valeurs, titre, nom_fichier):
+    """Un pourcentage par code et par nombre de pannes (1 à 8)."""
+    figure, axe = plt.subplots(figsize=(11, 4))
+    barres_groupees(axe, CATEGORIES_PANNES, valeurs, lambda v: f"{v:.0f}")
+    preparer_axes(axe, titre, "%")
+    axe.set_xlabel("nombre de nœuds en panne", color=TEXTE_2)
     axe.set_ylim(0, 112)
     axe.legend(frameon=False, loc="upper right")
-    enregistrer(figure, "benchmark_survie.png")
+    enregistrer(figure, nom_fichier)
+
+
+def graphique_survie(taux):
+    valeurs = {algo: [taux[algo][p] * 100 for p in PANNES_TESTEES] for algo in ALGORITHMES}
+    graphique_pourcentages(valeurs, f"Récupération COMPLÈTE du fichier, Monte Carlo "
+                           f"({NB_ESSAIS} essais par colonne, plus haut = mieux)", "benchmark_survie.png")
+
+
+def graphique_degrade(pourcentage):
+    valeurs = {algo: [pourcentage[algo][p] for p in PANNES_TESTEES] for algo in ALGORITHMES}
+    graphique_pourcentages(valeurs, "Pourcentage moyen des octets récupérés, mode dégradé compris "
+                           "(plus haut = mieux)", "benchmark_degrade.png")
+
+
+def graphique_psnr(resultats_image):
+    """PSNR moyen des essais non intacts : lignes noires (pointillés) contre interpolées (trait plein)."""
+    figure, axe = plt.subplots(figsize=(9, 4))
+    for algo in ALGORITHMES:
+        for mesure, style, libelle in (("psnr_interpolee", "-", "interpolée"), ("psnr_brute", ":", "brute")):
+            points = [(p, resultats_image[algo][p][mesure]) for p in PANNES_TESTEES
+                      if resultats_image[algo][p][mesure] is not None]
+            axe.plot([p for p, _ in points], [v for _, v in points], style, marker="o",
+                     color=COULEURS[algo], label=f"{NOMS[algo]}, {libelle}")
+    preparer_axes(axe, "PSNR de l'image reconstruite (essais non intacts, plus haut = mieux)", "dB")
+    axe.set_xlabel("nombre de nœuds en panne", color=TEXTE_2)
+    axe.set_xticks(PANNES_TESTEES)
+    axe.set_ylim(0, 36)
+    # Entre les deux familles de courbes (5-10 dB et 23-33 dB), il y a de la place.
+    axe.legend(frameon=False, fontsize=8, loc="center right")
+    enregistrer(figure, "benchmark_psnr.png")
 
 
 def enregistrer(figure, nom, marge_bas=0.0):
@@ -283,14 +459,19 @@ def main():
     afficher("\n2) Performances (mêmes fichiers pour les deux codes)")
     performances = mesurer_performances(tailles)
 
-    afficher(f"\n3) Monte Carlo ({NB_ESSAIS} essais par nombre de pannes)")
-    taux = monte_carlo()
+    afficher(f"\n3) Monte Carlo sur des fichiers ({NB_ESSAIS} essais par nombre de pannes)")
+    taux, pourcentage = monte_carlo()
 
-    afficher("\n4) Sorties")
-    ecrire_csv(performances, taux, theorie)
+    afficher(f"\n4) Monte Carlo sur l'image test {TAILLE_IMAGE[0]}x{TAILLE_IMAGE[1]} ({FICHIER_IMAGE})")
+    resultats_image = monte_carlo_image(creer_image_test())
+
+    afficher("\n5) Sorties")
+    ecrire_csv(performances, (taux, pourcentage), resultats_image, theorie)
     graphique_temps(performances)
     graphique_reparation(performances)
     graphique_survie(taux)
+    graphique_degrade(pourcentage)
+    graphique_psnr(resultats_image)
 
 
 if __name__ == "__main__":
