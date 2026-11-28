@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Stockage Reed-Solomon</title>
+<title>Stockage RS / LRC</title>
 <style>
   /* ---------- Couleurs (thème clair puis sombre) ---------- */
   :root {
@@ -40,7 +40,11 @@
     margin: 0; background: var(--fond); color: var(--texte);
     font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   }
-  header { padding: 20px 24px 8px; }
+  header { padding: 20px 24px 8px; display: flex; justify-content: space-between; align-items: start; gap: 16px; flex-wrap: wrap; }
+  nav a { color: var(--accent); font-weight: 600; text-decoration: none; }
+  nav a:hover { text-decoration: underline; }
+  select { font: inherit; padding: 4px 6px; border-radius: 6px; border: 1px solid var(--bordure); background: var(--carte); color: var(--texte); }
+  .badge-algo { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--bordure); }
   h1 { margin: 0; font-size: 22px; }
   h2 { margin: 0 0 12px; font-size: 16px; }
   .sous-titre { color: var(--texte-2); margin-top: 4px; }
@@ -79,7 +83,7 @@
   }
   .noeud { border: 1px solid var(--bordure); border-radius: 8px; padding: 10px; }
   .noeud.en-panne { background: var(--fond-panne); }
-  .noeud-titre { display: flex; justify-content: space-between; font-weight: 600; }
+  .noeud-titre { display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap; font-weight: 600; }
   .noeud-role { color: var(--texte-2); font-size: 12px; }
   .noeud .boutons { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
   .noeud .boutons button { font-size: 12px; padding: 3px 8px; }
@@ -126,8 +130,11 @@
 </head>
 <body>
 <header>
-  <h1>Stockage distribué Reed-Solomon</h1>
-  <div class="sous-titre" id="sous-titre">Chargement…</div>
+  <div>
+    <h1>Stockage distribué Reed-Solomon / LRC</h1>
+    <div class="sous-titre" id="sous-titre">Chargement…</div>
+  </div>
+  <nav><a href="/comparaison">Comparaison RS / LRC →</a></nav>
 </header>
 
 <main>
@@ -145,13 +152,18 @@
     <section id="section-envoi">
       <h2>2. Stocker un fichier</h2>
       <div class="ligne">
+        <label for="choix-algo">Algorithme :</label>
+        <select id="choix-algo">
+          <option value="rs">Reed-Solomon RS(6, 4)</option>
+          <option value="lrc">LRC(6, 2, 2)</option>
+        </select>
+      </div>
+      <div class="ligne" style="margin-top:8px">
         <input type="file" id="choix-fichier">
         <button class="principal" id="bouton-envoyer" disabled>Envoyer au central</button>
       </div>
-      <div class="discret" style="margin-top:6px">
-        Le central découpe le fichier en 6 morceaux, calcule 4 parités et envoie un morceau
-        à chaque nœud. Maximum 5 Mo (encodage en Python pur : environ 2 s par Mo).
-      </div>
+      <div class="discret" style="margin-top:6px" id="explication-algo"></div>
+      <div class="discret">Maximum 5 Mo (encodage en Python pur : environ 2 s par Mo).</div>
       <div class="message" id="message-envoi"></div>
     </section>
 
@@ -159,7 +171,7 @@
       <h2>3. Fichiers stockés</h2>
       <div class="table-defilante">
         <table>
-          <thead><tr><th>Nom</th><th class="nombre">Taille</th><th>Type</th><th></th></tr></thead>
+          <thead><tr><th>Nom</th><th>Algo</th><th class="nombre">Taille</th><th>Type</th><th></th></tr></thead>
           <tbody id="liste-fichiers"></tbody>
         </table>
       </div>
@@ -189,6 +201,19 @@
 const TAILLE_MAX = 5 * 1024 * 1024;
 const NB_OPERATIONS_AFFICHEES = 40;
 let k = 6;
+
+// Ce que fait chaque algorithme, affiché sous le menu déroulant.
+const EXPLICATIONS = {
+  rs: "Reed-Solomon : 6 morceaux de données + 4 parités globales (noeud7..10). " +
+      "Tolère n'importe quelles 4 pannes, mais réparer 1 morceau demande d'en lire 6.",
+  lrc: "LRC : 6 morceaux de données en 2 groupes, P1 = XOR du groupe 1 (noeud7), " +
+       "P2 = XOR du groupe 2 (noeud8), Q1, Q2 globales (noeud9, 10). Tolère n'importe " +
+       "quelles 3 pannes (et 86 % des cas à 4) ; réparer 1 morceau d'un groupe n'en lit que 3.",
+};
+
+function afficherExplicationAlgo() {
+  $("explication-algo").textContent = EXPLICATIONS[$("choix-algo").value];
+}
 
 // Raccourci pour document.getElementById
 const $ = (id) => document.getElementById(id);
@@ -273,7 +298,7 @@ function mettreAJourCarte(noeud, dockerDisponible) {
   const c = cartes[noeud.nom];
   const etat = etatLisible(noeud);
   c.carte.classList.toggle("en-panne", etat === "en-panne");
-  c.role.textContent = `morceau ${noeud.role}`;
+  c.role.textContent = noeud.role;
   c.etat.className = "etat " + etat;
   c.etat.textContent = LIBELLES_ETAT[etat];
   c.morceaux.textContent = noeud.morceaux === null ? "" : `${noeud.morceaux} morceau(x)`;
@@ -295,8 +320,8 @@ async function rafraichirNoeuds() {
   }
   k = donnees.k;
   $("sous-titre").textContent =
-    `k = ${donnees.k} morceaux de données + m = ${donnees.m} parités : ` +
-    `le fichier reste lisible tant qu'au plus ${donnees.m} nœuds sont en panne.`;
+    `${donnees.n} nœuds, ${donnees.k} morceaux de données par fichier. ` +
+    `Algorithme au choix pour chaque fichier : ${["rs", "lrc"].map((a) => donnees.algorithmes[a]).join(" ou ")}.`;
 
   for (const noeud of donnees.noeuds) {
     if (!cartes[noeud.nom]) creerCarteNoeud(noeud.nom);
@@ -304,10 +329,10 @@ async function rafraichirNoeuds() {
   }
 
   const nbEnLigne = donnees.noeuds.filter((n) => n.vivant).length;
-  const lisible = nbEnLigne >= donnees.k;
+  const etatLecture = (algo) => (donnees.lisible[algo] ? "lisible" : "illisible");
   $("resume-noeuds").textContent =
     `${nbEnLigne}/${donnees.noeuds.length} nœuds en ligne — ` +
-    (lisible ? "lecture possible" : `lecture impossible (il en faut ${donnees.k})`);
+    `fichiers RS : ${etatLecture("rs")}, fichiers LRC : ${etatLecture("lrc")}`;
   if (!donnees.docker_disponible) {
     afficherMessage("message-noeuds",
       "Le central n'a pas accès à Docker (socket non monté) : pannes impossibles depuis la page.", false);
@@ -352,10 +377,11 @@ async function envoyerFichier() {
   const nom = nettoyerNom(fichier.name);
   const bouton = $("bouton-envoyer");
   bouton.disabled = true;
-  afficherMessage("message-envoi", `Envoi de '${nom}' : encodage Reed-Solomon en cours…`, true);
+  const algo = $("choix-algo").value;
+  afficherMessage("message-envoi", `Envoi de '${nom}' : encodage ${algo.toUpperCase()} en cours…`, true);
 
   const debut = performance.now();
-  const reponse = await fetch(`/fichier/${encodeURIComponent(nom)}`, {
+  const reponse = await fetch(`/fichier/${encodeURIComponent(nom)}?algo=${algo}`, {
     method: "POST",
     headers: { "Content-Type": fichier.type || "application/octet-stream" },
     body: fichier,
@@ -368,8 +394,9 @@ async function envoyerFichier() {
     return;
   }
   const resultat = await reponse.json();
-  let texte = `'${nom}' stocké en ${duree} s : ${resultat.noeuds_ok.length}/10 nœuds ont reçu ` +
-              `leur morceau de ${formaterOctets(resultat.taille_morceau)}.`;
+  let texte = `'${nom}' stocké en ${resultat.algo.toUpperCase()} en ${duree} s ` +
+              `(encodage : ${resultat.temps_encodage_ms} ms) : ${resultat.noeuds_ok.length}/10 nœuds ` +
+              `ont reçu leur morceau de ${formaterOctets(resultat.taille_morceau)}.`;
   if (resultat.noeuds_en_echec.length) {
     texte += ` Pas de morceau pour : ${resultat.noeuds_en_echec.join(", ")} (à réparer plus tard).`;
   }
@@ -395,7 +422,9 @@ async function rafraichirFichiers() {
     bouton.addEventListener("click", () => recupererFichier(fichier.nom, bouton));
     const celluleBouton = document.createElement("td");
     celluleBouton.append(bouton);
-    ligne.append(creer("td", fichier.nom), creer("td", formaterOctets(fichier.taille), "nombre"),
+    const celluleAlgo = document.createElement("td");
+    celluleAlgo.append(creer("span", fichier.algo.toUpperCase(), "badge-algo"));
+    ligne.append(creer("td", fichier.nom), celluleAlgo, creer("td", formaterOctets(fichier.taille), "nombre"),
                  creer("td", fichier.type || "?", "discret"), celluleBouton);
     corps.append(ligne);
   }
@@ -449,11 +478,13 @@ function creerInfosRecuperation(nom, entetes, taille, type, duree, empreinte, at
 
   const lignes = [
     ["Fichier", `${nom} (${formaterOctets(taille)}, ${type})`],
-    ["Temps", `${duree} s`],
-    ["Morceaux reçus", `${entetes.get("X-Morceaux-Disponibles")}/10 (il en faut ${k})`],
+    ["Algorithme", entetes.get("X-Algorithme").toUpperCase()],
+    ["Temps total", `${duree} s (décodage : ${entetes.get("X-Temps-Decodage-Ms")} ms)`],
+    ["Morceaux lus", `${entetes.get("X-Morceaux-Lus")}/10, soit ` +
+                     formaterOctets(Number(entetes.get("X-Octets-Transferes")))],
     ["Nœuds morts", morts || "aucun"],
     ["Décodage", reconstruits
-      ? `morceaux de données ${reconstruits} reconstruits avec les parités`
+      ? `${reconstruits.replaceAll(",", ", ")} reconstruit(s) avec les parités`
       : "inutile : les 6 morceaux de données étaient là"],
     ["SHA-256", verification],
   ];
@@ -593,6 +624,8 @@ $("choix-fichier").addEventListener("change", () => {
   $("bouton-envoyer").disabled = !$("choix-fichier").files.length;
 });
 $("bouton-envoyer").addEventListener("click", envoyerFichier);
+$("choix-algo").addEventListener("change", afficherExplicationAlgo);
+afficherExplicationAlgo();
 $("bouton-reparer").addEventListener("click", reparer);
 $("bouton-effacer-journal").addEventListener("click", () => {
   $("journal").replaceChildren();

@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Comparaison RS / LRC</title>
+<style>
+  /* ---------- Couleurs (mêmes jetons que interface.html) ---------- */
+  :root {
+    color-scheme: light;
+    --fond: #f6f6f4;
+    --carte: #ffffff;
+    --bordure: #e2e2de;
+    --texte: #191919;
+    --texte-2: #666666;
+    --accent: #257de0;
+    --fond-panne: #fdecec;
+    /* Une couleur par algorithme, toujours la même sur toute la page. */
+    --serie-rs: #257de0;
+    --serie-lrc: #f47230;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) {
+      color-scheme: dark;
+      --fond: #121212; --carte: #1e1e1e; --bordure: #333333;
+      --texte: #efefef; --texte-2: #9c9c9c; --accent: #338ced; --fond-panne: #3a1c1c;
+      --serie-rs: #338ced; --serie-lrc: #e76624;
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --fond: #121212; --carte: #1e1e1e; --bordure: #333333;
+    --texte: #efefef; --texte-2: #9c9c9c; --accent: #338ced; --fond-panne: #3a1c1c;
+    --serie-rs: #338ced; --serie-lrc: #e76624;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--fond); color: var(--texte);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  header { padding: 20px 24px 8px; display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+  h1 { margin: 0; font-size: 22px; }
+  h2 { margin: 0 0 4px; font-size: 16px; }
+  .sous-titre, .discret { color: var(--texte-2); }
+  .discret { font-size: 13px; }
+  nav a { color: var(--accent); font-weight: 600; text-decoration: none; }
+  main { display: grid; gap: 16px; padding: 12px 24px 24px; }
+  @media (max-width: 700px) { main, header { padding-left: 16px; padding-right: 16px; } }
+  section { background: var(--carte); border: 1px solid var(--bordure); border-radius: 10px; padding: 16px; min-width: 0; }
+  button {
+    font: inherit; cursor: pointer; border-radius: 6px; padding: 5px 10px;
+    border: 1px solid var(--bordure); background: var(--carte); color: var(--texte);
+  }
+  button:hover { border-color: var(--accent); }
+  .ligne { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; color: var(--texte-2); font-weight: 500; }
+  th, td { padding: 5px 8px; border-bottom: 1px solid var(--bordure); }
+  td.nombre, th.nombre { text-align: right; font-variant-numeric: tabular-nums; }
+  .table-defilante { overflow-x: auto; }
+  td.meilleur { font-weight: 700; }
+
+  /* Légende commune à tous les graphiques */
+  .legende { display: flex; gap: 18px; flex-wrap: wrap; margin: 4px 0 12px; }
+  .legende span { display: inline-flex; align-items: center; gap: 6px; }
+  .legende i { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+
+  .grille-graphiques { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
+  .graphique { border: 1px solid var(--bordure); border-radius: 8px; padding: 12px; min-width: 0; }
+  .graphique h3 { margin: 0; font-size: 14px; }
+  .graphique .discret { margin: 2px 0 8px; }
+  .zone-canvas { position: relative; height: 220px; }
+  .sans-graphique { background: var(--fond-panne); padding: 8px; border-radius: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Comparaison Reed-Solomon / LRC</h1>
+    <div class="sous-titre">
+      Valeurs « théoriques » : calculées exactement à partir du code (toutes les combinaisons de pannes).
+      Valeurs « mesurées » : moyennes des opérations réellement faites sur les 10 nœuds (metriques.json).
+    </div>
+  </div>
+  <nav><a href="/">← Retour au stockage</a></nav>
+</header>
+
+<main>
+  <section>
+    <div class="ligne" style="justify-content:space-between">
+      <h2>Tableau récapitulatif</h2>
+      <div class="ligne">
+        <span class="discret" id="nb-mesures"></span>
+        <button id="bouton-rafraichir">Rafraîchir</button>
+        <button id="bouton-effacer">Remettre les mesures à zéro</button>
+      </div>
+    </div>
+    <div class="discret" style="margin-bottom:8px">
+      En gras : la meilleure valeur. Pour comparer les octets et les temps, envoyez les mêmes
+      fichiers avec les deux algorithmes (ces moyennes dépendent de la taille des fichiers).
+    </div>
+    <div class="table-defilante">
+      <table>
+        <thead><tr><th>Mesure</th><th class="nombre">Reed-Solomon RS(6, 4)</th><th class="nombre">LRC(6, 2, 2)</th></tr></thead>
+        <tbody id="tableau-resume"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>Graphiques</h2>
+    <div class="legende">
+      <span><i style="background:var(--serie-rs)"></i>Reed-Solomon RS(6, 4)</span>
+      <span><i style="background:var(--serie-lrc)"></i>LRC(6, 2, 2)</span>
+    </div>
+    <div class="grille-graphiques" id="grille-graphiques"></div>
+  </section>
+
+  <section>
+    <h2>Dernières opérations mesurées</h2>
+    <div class="table-defilante">
+      <table>
+        <thead><tr>
+          <th>Heure</th><th>Opération</th><th>Algo</th><th>Fichier</th>
+          <th class="nombre">Taille</th><th class="nombre">Encodage</th><th class="nombre">Décodage</th>
+          <th class="nombre">Morceaux lus</th><th class="nombre">Octets transférés</th>
+          <th class="nombre">Pannes</th><th>Résultat</th>
+        </tr></thead>
+        <tbody id="dernieres"></tbody>
+      </table>
+    </div>
+    <div class="discret" id="aucune-mesure">Aucune mesure : envoyez, relisez ou réparez des fichiers depuis la page principale.</div>
+  </section>
+</main>
+
+<!-- Chart.js, version figée. Sans Internet, la page affiche seulement les tableaux. -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script>
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const ALGOS = ["rs", "lrc"];
+let derniereReponse = null;
+const graphiques = [];   // instances Chart.js, détruites avant chaque nouveau dessin
+
+// ------------------------------------------------------------------
+// Petits outils
+// ------------------------------------------------------------------
+function creer(balise, texte, classe) {
+  const element = document.createElement(balise);
+  if (texte !== undefined) element.textContent = texte;
+  if (classe) element.className = classe;
+  return element;
+}
+
+function couleur(nom) {
+  return getComputedStyle(document.documentElement).getPropertyValue(nom).trim();
+}
+
+function formaterOctets(octets) {
+  if (octets === null || octets === undefined) return "–";
+  if (octets < 1024) return `${Math.round(octets)} o`;
+  if (octets < 1024 * 1024) return `${(octets / 1024).toFixed(1)} Ko`;
+  return `${(octets / 1024 / 1024).toFixed(2)} Mo`;
+}
+
+// Versions courtes, pour les étiquettes écrites sur les barres (place limitée).
+const octetsCourts = (o) => (o < 1024 ? `${Math.round(o)} o`
+  : o < 1024 * 1024 ? `${Math.round(o / 1024)} Ko` : `${(o / 1024 / 1024).toFixed(1)} Mo`);
+const msCourtes = (v) => `${Math.round(v)} ms`;
+const formaterMs = (v) => (v === null || v === undefined ? "–" : `${v.toFixed(1)} ms`);
+const formaterPourcent = (v) => (v === null || v === undefined ? "–" : `${Math.round(v * 100)} %`);
+const formaterNombre = (v, decimales = 1) =>
+  (v === null || v === undefined ? "–" : String(Number(v.toFixed(decimales))).replace(".", ","));
+
+// ------------------------------------------------------------------
+// Tableau récapitulatif
+// ------------------------------------------------------------------
+// [libellé, fonction qui lit la valeur pour un algo, format, plus petit = meilleur ?]
+function lignesDuTableau() {
+  const th = (algo) => derniereReponse.theorique[algo];
+  const me = (algo) => derniereReponse.mesure[algo];
+  return [
+    ["Surcoût de stockage (théorique)", (a) => th(a).surcout, (v) => `× ${formaterNombre(v, 2)}`, true],
+    ["Pannes tolérées quelles qu'elles soient", (a) => th(a).tolerance_garantie, (v) => `${v}`, false],
+    ["Taux de récupération avec 4 pannes (théorique)", (a) => th(a).taux_recuperation["4"], formaterPourcent, false],
+    ["Lectures pour réparer 1 panne (théorique, moyenne)", (a) => th(a).lectures_reparation_1_panne, formaterNombre, true],
+    ["Lectures pour réparer 1 panne (mesuré)", (a) => me(a).lectures_reparation_1_panne, formaterNombre, true],
+    ["Octets transférés pour réparer 1 panne (mesuré)", (a) => me(a).octets_reparation_1_panne, formaterOctets, true],
+    ["Octets transférés par écriture (mesuré)", (a) => me(a).ecriture.octets_transferes_moyen, formaterOctets, true],
+    ["Octets transférés par lecture (mesuré)", (a) => me(a).lecture.octets_transferes_moyen, formaterOctets, true],
+    ["Temps d'encodage moyen (mesuré)", (a) => me(a).ecriture.temps_encodage_ms_moyen, formaterMs, true],
+    ["Temps de décodage moyen en lecture (mesuré)", (a) => me(a).lecture.temps_decodage_ms_moyen, formaterMs, true],
+    ["Taux de survie des lectures (mesuré)", (a) => me(a).lecture.taux_succes, formaterPourcent, false],
+    ["Opérations mesurées", (a) => me(a).nb_operations, (v) => `${v}`, null],
+  ];
+}
+
+function remplirTableau() {
+  const corps = $("tableau-resume");
+  corps.replaceChildren();
+  for (const [libelle, lire, formater, petitEstMieux] of lignesDuTableau()) {
+    const valeurs = ALGOS.map(lire);
+    const ligne = document.createElement("tr");
+    ligne.append(creer("td", libelle));
+    valeurs.forEach((valeur, i) => {
+      const cellule = creer("td", valeur === null || valeur === undefined ? "–" : formater(valeur), "nombre");
+      const autre = valeurs[1 - i];
+      const comparables = petitEstMieux !== null && valeur != null && autre != null && valeur !== autre;
+      if (comparables && (petitEstMieux ? valeur < autre : valeur > autre)) cellule.classList.add("meilleur");
+      ligne.append(cellule);
+    });
+    corps.append(ligne);
+  }
+}
+
+function remplirDernieres() {
+  const corps = $("dernieres");
+  corps.replaceChildren();
+  const entrees = [...derniereReponse.dernieres].reverse();
+  for (const e of entrees) {
+    const ligne = document.createElement("tr");
+    ligne.append(
+      creer("td", e.horodatage.slice(11)), creer("td", e.operation), creer("td", e.algo.toUpperCase()),
+      creer("td", e.fichier), creer("td", formaterOctets(e.taille), "nombre"),
+      creer("td", formaterMs(e.temps_encodage_ms), "nombre"), creer("td", formaterMs(e.temps_decodage_ms), "nombre"),
+      creer("td", e.morceaux_lus ?? "–", "nombre"), creer("td", formaterOctets(e.octets_transferes), "nombre"),
+      creer("td", e.nb_pannes ?? "–", "nombre"), creer("td", e.succes ? "✓ réussi" : "✗ échec"));
+    corps.append(ligne);
+  }
+  $("aucune-mesure").style.display = entrees.length ? "none" : "block";
+  $("nb-mesures").textContent = `${derniereReponse.nb_entrees} mesure(s)`;
+}
+
+// ------------------------------------------------------------------
+// Graphiques (Chart.js)
+// ------------------------------------------------------------------
+// Petit plugin maison : écrit la valeur au-dessus de chaque barre, en
+// couleur de texte (pas en couleur de série), pour ne pas dépendre
+// uniquement de la couleur ni du survol. Le format est passé par une
+// fermeture : une fonction rangée dans "options" serait appelée par
+// Chart.js comme option "scriptable", avec d'autres arguments.
+const pluginValeurs = (formatValeur) => ({
+  id: "valeursSurBarres",
+  afterDatasetsDraw(chart) {
+    const { ctx } = chart;
+    ctx.save();
+    ctx.fillStyle = couleur("--texte");
+    ctx.font = "11px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    chart.data.datasets.forEach((serie, i) => {
+      chart.getDatasetMeta(i).data.forEach((barre, j) => {
+        const valeur = serie.data[j];
+        const texte = valeur === null ? "pas de mesure" : formatValeur(valeur);
+        const y = valeur === null ? chart.scales.y.getPixelForValue(0) - 6 : barre.y - 6;
+        ctx.fillText(texte, barre.x, y);
+      });
+    });
+    ctx.restore();
+  },
+});
+
+/*
+ * Un graphique en barres groupées : une barre par algorithme et par catégorie.
+ * reglages :
+ *   etiquettes      false pour ne pas écrire les valeurs (graphique trop dense)
+ *   formatEtiquette format court pour les valeurs écrites sur les barres
+ *   max             valeur maximale de l'axe (1 pour des pourcentages)
+ *   tableau         true pour ajouter les valeurs en tableau sous le graphique
+ */
+function graphiqueBarres(titre, explication, categories, valeursParAlgo, formatValeur, reglages = {}) {
+  const carte = creer("div", undefined, "graphique");
+  const zone = creer("div", undefined, "zone-canvas");
+  carte.append(creer("h3", titre), creer("div", explication, "discret"), zone);
+  if (reglages.tableau) carte.append(tableauSousGraphique(categories, valeursParAlgo, formatValeur));
+  $("grille-graphiques").append(carte);
+
+  if (typeof Chart === "undefined") {
+    zone.replaceChildren(creer("div", "Chart.js n'a pas pu être chargé (pas d'Internet ?) : voir le tableau.", "sans-graphique"));
+    return;
+  }
+  const canvas = creer("canvas");
+  canvas.setAttribute("role", "img");
+  canvas.setAttribute("aria-label", titre);
+  zone.append(canvas);
+
+  const noms = derniereReponse.theorique;
+  const series = ALGOS.map((algo) => ({
+    label: noms[algo].nom_complet,
+    data: valeursParAlgo[algo],
+    backgroundColor: couleur(`--serie-${algo}`),
+    borderRadius: 4, borderSkipped: "start",       // bouts arrondis, base droite
+    maxBarThickness: 36, categoryPercentage: 0.6, barPercentage: 0.9,
+  }));
+  // Marge en haut pour que l'étiquette de la plus haute barre ne soit pas coupée.
+  const maximum = Math.max(1e-9, ...series.flatMap((s) => s.data.filter((v) => v !== null)));
+
+  graphiques.push(new Chart(canvas, {
+    type: "bar",
+    data: { labels: categories, datasets: series },
+    plugins: reglages.etiquettes === false ? [] : [pluginValeurs(reglages.formatEtiquette || formatValeur)],
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false,
+      layout: { padding: { top: 18 } },
+      plugins: {
+        legend: { display: false },                // légende commune au-dessus
+        tooltip: {
+          mode: "index", intersect: false,
+          callbacks: { label: (c) => `${c.dataset.label} : ${c.raw === null ? "pas de mesure" : formatValeur(c.raw)}` },
+        },
+      },
+      scales: {
+        x: { grid: { display: false }, ticks: { color: couleur("--texte-2"), maxRotation: 0, autoSkip: false } },
+        y: {
+          beginAtZero: true, suggestedMax: maximum * 1.15, max: reglages.max,
+          grid: { color: couleur("--bordure") }, border: { display: false },
+          ticks: { color: couleur("--texte-2"), maxTicksLimit: 5, callback: (v) => formatValeur(v) },
+        },
+      },
+    },
+  }));
+}
+
+// Les mêmes valeurs en tableau : lisible sans survol et sans distinguer les couleurs.
+function tableauSousGraphique(categories, valeursParAlgo, formatValeur) {
+  const table = creer("table");
+  table.style.marginTop = "8px";
+  const entete = document.createElement("tr");
+  entete.append(creer("th", "Pannes"));
+  categories.forEach((c) => entete.append(creer("th", [].concat(c).join(" "), "nombre")));
+  table.append(entete);
+  for (const algo of ALGOS) {
+    const ligne = document.createElement("tr");
+    ligne.append(creer("td", algo.toUpperCase()));
+    valeursParAlgo[algo].forEach((v) => ligne.append(creer("td", v === null ? "–" : formatValeur(v), "nombre")));
+    table.append(ligne);
+  }
+  const bloc = creer("div", undefined, "table-defilante");
+  bloc.append(table);
+  return bloc;
+}
+
+function dessinerGraphiques() {
+  graphiques.splice(0).forEach((g) => g.destroy());
+  $("grille-graphiques").replaceChildren();
+  const th = derniereReponse.theorique, me = derniereReponse.mesure;
+  const parAlgo = (lire) => Object.fromEntries(ALGOS.map((a) => [a, lire(a).map((v) => v ?? null)]));
+
+  graphiqueBarres("Surcoût de stockage", "Octets stockés / octets utiles (plus bas = mieux).",
+    ["Surcoût"], parAlgo((a) => [th[a].surcout]), (v) => `× ${formaterNombre(v, 2)}`);
+
+  graphiqueBarres("Lectures pour réparer 1 panne", "Morceaux téléchargés pour recréer 1 morceau perdu (plus bas = mieux).",
+    [["Théorique", "(moyenne)"], "Mesuré"],
+    parAlgo((a) => [th[a].lectures_reparation_1_panne, me[a].lectures_reparation_1_panne]),
+    (v) => formaterNombre(v));
+
+  graphiqueBarres("Octets transférés", "Moyenne par opération, sur le réseau Docker (plus bas = mieux).",
+    ["Écriture", "Lecture", ["Réparation", "1 panne"]],
+    parAlgo((a) => [me[a].ecriture.octets_transferes_moyen, me[a].lecture.octets_transferes_moyen,
+                    me[a].octets_reparation_1_panne]),
+    formaterOctets, { formatEtiquette: octetsCourts });
+
+  graphiqueBarres("Temps de calcul", "Encodage (écriture) et décodage (lecture), en Python pur (plus bas = mieux).",
+    ["Encodage", "Décodage"],
+    parAlgo((a) => [me[a].ecriture.temps_encodage_ms_moyen, me[a].lecture.temps_decodage_ms_moyen]),
+    formaterMs, { formatEtiquette: msCourtes });
+
+  // 6 catégories x 2 algorithmes : trop de barres pour écrire chaque valeur,
+  // on met plutôt les valeurs dans un petit tableau sous le graphique.
+  const pannes = ["0", "1", "2", "3", "4", "5"];
+  const reglagesSurvie = { etiquettes: false, max: 1, tableau: true };
+  graphiqueBarres("Taux de survie (théorique)", "Part des combinaisons de pannes où le fichier reste lisible, par nombre de pannes (plus haut = mieux).",
+    pannes, parAlgo((a) => pannes.map((p) => th[a].taux_recuperation[p])), formaterPourcent, reglagesSurvie);
+
+  graphiqueBarres("Taux de survie (mesuré)", "Part des lectures réussies, par nombre de nœuds en panne au moment de la lecture.",
+    pannes, parAlgo((a) => pannes.map((p) => (me[a].survie_par_nb_pannes[p] || {}).taux)), formaterPourcent, reglagesSurvie);
+}
+
+// ------------------------------------------------------------------
+// Chargement
+// ------------------------------------------------------------------
+async function rafraichir() {
+  derniereReponse = await (await fetch("/metriques")).json();
+  remplirTableau();
+  remplirDernieres();
+  dessinerGraphiques();
+}
+
+async function effacer() {
+  await fetch("/metriques", { method: "DELETE" });
+  await rafraichir();
+}
+
+$("bouton-rafraichir").addEventListener("click", rafraichir);
+$("bouton-effacer").addEventListener("click", effacer);
+// Les couleurs des graphiques sont lues au dessin : on redessine si le thème change.
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+  if (derniereReponse) dessinerGraphiques();
+});
+rafraichir();
+</script>
+</body>
+</html>

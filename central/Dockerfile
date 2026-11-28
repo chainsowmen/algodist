@@ -6,11 +6,12 @@ WORKDIR /app
 # docker : pour mettre les nœuds en panne depuis l'interface web
 RUN pip install --no-cache-dir flask==3.0.3 requests==2.32.3 docker==7.1.0
 
-# Module Reed-Solomon du projet (réutilisé tel quel).
-COPY corps_galois.py matrice.py reed_solomon.py ./
-COPY central/central.py central/journal_requetes.py central/pilote_docker.py central/interface.html ./
+# Modules de codage du projet (Reed-Solomon et LRC), réutilisés tels quels.
+COPY corps_galois.py matrice.py codage.py reed_solomon.py lrc.py ./
+COPY central/central.py central/journal_requetes.py central/pilote_docker.py central/metriques.py ./
+COPY central/interface.html central/comparaison.html ./
 
-# Les métadonnées (taille d'origine des fichiers) sont gardées ici.
+# Les métadonnées (algorithme, taille d'origine) et metriques.json sont gardés ici.
 RUN mkdir -p /meta
 
 ENV PYTHONUNBUFFERED=1

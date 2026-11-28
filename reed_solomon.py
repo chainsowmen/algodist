@@ -31,15 +31,14 @@ combinaisons de pannes devenaient irrécupérables. La correction consiste à :
    l'inversibilité de toutes les sous-matrices k x k.
 """
 
+from codage import Codage, ErreurDecodage   # ErreurDecodage : ré-exportée pour les anciens imports
 from corps_galois import addition, multiplication, division, puissance
 from matrice import extraire_lignes, inverser_matrice, multiplier_matrice_vecteur
 
 
-class ErreurDecodage(Exception):
-    """Levée quand il reste moins de k morceaux : les données sont perdues."""
+class ReedSolomon(Codage):
+    nom = "rs"
 
-
-class ReedSolomon:
     def __init__(self, k, m):
         if k < 1 or m < 0:
             raise ValueError("Il faut k >= 1 et m >= 0")
@@ -52,6 +51,9 @@ class ReedSolomon:
         self.m = m
         self.n = k + m
         self.matrice_distribution = self._construire_matrice_distribution()
+        # Nom commun à tous les codes (voir codage.py) : pour RS, la
+        # matrice génératrice est exactement la matrice de distribution F.
+        self.matrice_generatrice = self.matrice_distribution
 
     # ------------------------------------------------------------------
     # Construction de la matrice de distribution
@@ -128,29 +130,43 @@ class ReedSolomon:
     # ------------------------------------------------------------------
     # Décodage
     # ------------------------------------------------------------------
-    def decoder(self, morceaux_disponibles):
+    def plan_lecture(self, disponibles, voulus):
+        """
+        Quels morceaux lire pour obtenir les morceaux voulus ?
+
+        - S'ils sont tous disponibles, on les lit directement.
+        - Sinon, il faut décoder, et pour Reed-Solomon cela coûte TOUJOURS
+          k morceaux, même pour réparer un seul morceau perdu : c'est le
+          point faible que LRC cherche à corriger.
+        """
+        disponibles = sorted(set(disponibles))
+        voulus = sorted(set(voulus))
+        if all(i in disponibles for i in voulus):
+            return voulus
+        if len(disponibles) < self.k:
+            raise ErreurDecodage(
+                f"Seulement {len(disponibles)} morceau(x) disponible(s), "
+                f"il en faut au moins {self.k}"
+            )
+        # N'importe quels k morceaux conviennent (propriété MDS). On prend
+        # les plus petits indices : on favorise ainsi les morceaux de
+        # données, ce qui simplifie A' (lignes de l'identité).
+        return disponibles[: self.k]
+
+    def decoder_donnees(self, morceaux_disponibles):
         """
         morceaux_disponibles : dictionnaire {index du morceau: bytes}.
-        Renvoie la liste des k morceaux de données d'origine.
+        Renvoie (liste des k morceaux de données d'origine, nombre de morceaux lus).
 
         On garde k morceaux survivants, on extrait les k lignes
         correspondantes de F (matrice A'), et on résout A' x D = C'
         en calculant D = A'^-1 x C'.
         """
-        if len(morceaux_disponibles) < self.k:
-            raise ErreurDecodage(
-                f"Seulement {len(morceaux_disponibles)} morceau(x) disponible(s), "
-                f"il en faut au moins {self.k}"
-            )
-
-        # N'importe quels k morceaux conviennent (propriété MDS). On prend
-        # les plus petits indices : on favorise ainsi les morceaux de
-        # données, ce qui simplifie A' (lignes de l'identité).
-        indices_choisis = sorted(morceaux_disponibles)[: self.k]
+        indices_choisis = self.plan_lecture(morceaux_disponibles, range(self.k))
 
         # Cas facile : tous les morceaux de données sont là, rien à calculer.
         if indices_choisis == list(range(self.k)):
-            return [morceaux_disponibles[i] for i in indices_choisis]
+            return [morceaux_disponibles[i] for i in indices_choisis], self.k
 
         sous_matrice = extraire_lignes(self.matrice_distribution, indices_choisis)
         matrice_decodage = inverser_matrice(sous_matrice)
@@ -164,24 +180,11 @@ class ReedSolomon:
             for index_donnee in range(self.k):
                 donnees[index_donnee][position] = vecteur_donnees[index_donnee]
 
-        return [bytes(morceau) for morceau in donnees]
+        return [bytes(morceau) for morceau in donnees], len(indices_choisis)
 
-    def reconstruire_morceau(self, morceaux_disponibles, index_perdu):
-        """
-        Recalcule le morceau numéro index_perdu (donnée OU parité) à partir
-        de k morceaux survivants : on décode les données, puis on
-        réapplique la ligne correspondante de F.
-        """
-        donnees = self.decoder(morceaux_disponibles)
-        if index_perdu < self.k:
-            return donnees[index_perdu]
-        ligne = [self.matrice_distribution[index_perdu]]
-        taille_morceau = len(donnees[0])
-        morceau = bytearray(taille_morceau)
-        for position in range(taille_morceau):
-            vecteur_donnees = [d[position] for d in donnees]
-            morceau[position] = multiplier_matrice_vecteur(ligne, vecteur_donnees)[0]
-        return bytes(morceau)
+    # decoder(), reconstruire() et reconstruire_morceau() viennent de la
+    # classe Codage : on décode les données, puis on réapplique la ligne
+    # de F du morceau perdu (comme avant, mais commun aux deux codes).
 
     # ------------------------------------------------------------------
     # Mise à jour incrémentale

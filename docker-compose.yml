@@ -1,4 +1,5 @@
-# Simulation de stockage distribué Reed-Solomon (k = 6, m = 4).
+# Simulation de stockage distribué : Reed-Solomon RS(6, 4) ou LRC(6, 2, 2),
+# au choix pour chaque fichier.
 # 1 central + 10 nœuds, tous sur le même réseau Docker "reseau_stockage".
 # Chaque nœud a son propre volume nommé, monté sur /data.
 

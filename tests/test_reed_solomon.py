@@ -1,7 +1,8 @@
 """
-Tests unitaires du prototype.
+Tests unitaires du prototype Reed-Solomon (corps, matrices, RS, central local).
 
-Lancer avec :  python -m unittest tests -v   (ou simplement python tests.py)
+Lancer tous les tests depuis la racine du projet :
+    python -m unittest discover -s tests -v
 """
 
 import itertools
@@ -165,7 +166,8 @@ class TestReedSolomon(unittest.TestCase):
                 for pannes in itertools.combinations(range(n), nb_pannes):
                     disponibles = {i: morceaux[i] for i in range(n) if i not in pannes}
                     with self.subTest(k=k, m=m, pannes=pannes):
-                        self.assertEqual(rs.decoder(disponibles), donnees)
+                        donnees_lues, _nb_lus = rs.decoder(disponibles)
+                        self.assertEqual(donnees_lues, donnees)
 
     def test_reconstruction_de_chaque_morceau(self):
         rs = ReedSolomon(4, 2)
@@ -173,7 +175,8 @@ class TestReedSolomon(unittest.TestCase):
         for pannes in itertools.combinations(range(6), 2):
             disponibles = {i: morceaux[i] for i in range(6) if i not in pannes}
             for perdu in pannes:
-                self.assertEqual(rs.reconstruire_morceau(disponibles, perdu), morceaux[perdu])
+                morceau, _nb_lus = rs.reconstruire_morceau(disponibles, perdu)
+                self.assertEqual(morceau, morceaux[perdu])
 
     def test_trop_de_pannes(self):
         rs = ReedSolomon(4, 2)

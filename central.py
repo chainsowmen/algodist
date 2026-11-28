@@ -104,7 +104,7 @@ class Central:
             self.journal(f"Lecture de '{nom}' : morceaux absents {absents}")
 
         try:
-            donnees = self.codeur.decoder(morceaux_disponibles)
+            donnees, _nb_lus = self.codeur.decoder(morceaux_disponibles)
         except ErreurDecodage as erreur:
             self.journal(f"ÉCHEC de lecture de '{nom}' : {erreur}")
             raise ErreurLecture(str(erreur)) from erreur
@@ -131,7 +131,7 @@ class Central:
         for nom in self.fichiers:
             morceaux_disponibles = self._collecter_morceaux(nom)
             try:
-                morceau = self.codeur.reconstruire_morceau(morceaux_disponibles, id_noeud)
+                morceau, _nb_lus = self.codeur.reconstruire_morceau(morceaux_disponibles, id_noeud)
             except ErreurDecodage as erreur:
                 self.journal(f"Impossible de reconstruire '{nom}' sur le nœud {id_noeud} : {erreur}")
                 continue

@@ -123,3 +123,33 @@ def inverser_matrice(matrice):
                                             multiplication(facteur, droite[colonne][j]))
 
     return droite
+
+
+def rang_matrice(matrice):
+    """
+    Rang d'une matrice (pas forcément carrée) par élimination de Gauss.
+
+    Utilisé par LRC : un ensemble de morceaux survivants permet de
+    retrouver les k données si et seulement si leurs lignes de la matrice
+    génératrice ont un rang égal à k (k équations indépendantes).
+    """
+    if not matrice:
+        return 0
+    lignes = copier_matrice(matrice)
+    nb_colonnes = len(lignes[0])
+    rang = 0
+    for colonne in range(nb_colonnes):
+        # Chercher un pivot non nul sous les lignes déjà traitées.
+        pivot = next((i for i in range(rang, len(lignes)) if lignes[i][colonne] != 0), None)
+        if pivot is None:
+            continue
+        lignes[rang], lignes[pivot] = lignes[pivot], lignes[rang]
+        # Annuler la colonne dans les lignes du dessous.
+        for i in range(rang + 1, len(lignes)):
+            if lignes[i][colonne] == 0:
+                continue
+            facteur = division(lignes[i][colonne], lignes[rang][colonne])
+            lignes[i] = [addition(a, multiplication(facteur, b))
+                         for a, b in zip(lignes[i], lignes[rang])]
+        rang += 1
+    return rang
